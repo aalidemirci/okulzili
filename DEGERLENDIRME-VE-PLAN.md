@@ -504,6 +504,239 @@ dosyalar duruyor); MEB indirme yolunun (`official_url` taşıyan ses yok,
 fiilen ölü kod) kaldırılması; yönetici oturumu için otomatik kilit süresi;
 çok günlük sınav/tarihe özel kuralın hafta sonunda da çalması.
 
+### Üçüncü denetim (27.11.2026, sürüm 0.9.1) — yerel ağ paneli öncesi
+
+**Kapsam:** PLAN.md Faz 3'teki iki madde ("yetkilendirilmiş yerel ağ web
+arayüzü", "tamamen çevrimdışı metinden sese anons") için ön değerlendirme.
+PLAN.md bu fazı "ayrı tehdit modeli, yetkilendirme ve lisans incelemesi"
+şartına bağlar; bu bölüm o incelemenin kaydıdır. **Faz 9 uygulandı
+(28.11.2026); Faz 10–12 henüz uygulanmadı.**
+
+**Yöntem:** 250 birim testi (Python 3.12, tamamı geçti, 68 sn). Dört
+denetçi mevcut kodu (ses, zamanlayıcı/durum, arayüz köprüsü/yetki,
+test/paketleme) sahte ses arka ucu ve sahte saatle yük altında sınadı;
+her bulgu ikinci bir incelemeci tarafından çürütülmeye çalışıldı. Aşağıda
+yalnız doğrulananlar ve düzeltilmiş önem dereceleri yer alır. Gerçek ses
+çalınmadı, depo dosyalarına dokunulmadı.
+
+**Genel hüküm:** Zil motoru tek yerel kullanıcı için sağlamdır. Çalma
+kilidi 24 çalan + 8 durduran iş parçacığıyla çift ses üretmedi ve her çıkış
+yolunda bırakıldı; `RunState` ve `ayarlar.json` yazımları atomik kaldı
+(32.000 eşzamanlı günlük kaydında bozuk satır yok); PBKDF2 yükü altında
+zamanlayıcı turu gecikmedi; bozuk WAV'lar reddedildi. Zayıflıklar, kodun
+**eşzamanlı ve uzak çağıran** varsayılmadan yazılmış olmasından doğuyor.
+
+| # | Bulgu | Önem | Konum |
+|---|---|---|---|
+| U1 | `LoginThrottle` atomik değil: bekleme denetimi ile hata kaydı ayrı çağrılar, kilit yok. 500 eşzamanlı istekte 500 deneme yapıldı, engellenen 0. Bugün yalnız yerel pencere çağırdığı için etkisiz; ağa açılınca kaba kuvvet sınırı fiilen kalkar. | Yüksek | `auth.py:160-216` |
+| U2 | Nöbetçi PIN'i en az 4 hane; mevcut kısıtlamayla ağdan günde ~288 deneme → tüm uzay ~35 günde taranır. Panelin ihtiyaç duyduğu `gunluk_eylem` yetkisi tam bu PIN'de. | Yüksek | `auth.py:106` |
+| U3 | Tatbikat/tören onayı yalnız arayüz sarmalayıcısında; `_manual_play` her ses kimliğini onaysız çalar (deprem/yangın alarmı dâhil), bilinmeyen kimlikte yedek bip öter. | Yüksek | `app.py:1231-1250`, `app.py:2362` |
+| U4 | Kısıtlama sayacı rol bazlı ve tek dosyada: ağdan yanlış parola gönderen biri yerel yönetici girişini 300 sn'lik beklemeye sokar; iki örnek birbirinin sayacını siler. | Orta | `auth.py:186-209` |
+| U5 | Meşgul penceresi yalnız zamanlayıcı turunun **gördüğü** yayını korur: yayın son tur ile zil vadesi arasında (≤1 sn) başlarsa zil 90 sn sonra "kaçırıldı" sayılır. | Orta | `scheduler.py:355-378` |
+| U6 | Ardışık yayınlar zilleri süresiz bekletir; zincir bitince bekleyen ziller art arda çalar (deneyde dört zil peş peşe). Pencereye üst sınır yok. | Orta | `scheduler.py:378-382` |
+| U7 | `ConfigRepository.save` eşzamanlı çağrıya dayanıksız: sabit `.tmp` adı, kilit yok; Windows'ta sarmalanmamış `PermissionError` `_apply_config`'in yakalamadığı yoldan çıkar. Dosya bozulmuyor, ama değişiklik kaybolabiliyor. | Orta | `config.py:160-175` |
+| U8 | PCM16 olmayan (8/24/32 bit) WAV doğrulamadan ve içe aktarmadan geçiyor; ses düzeyi %100 değilse zil yerine yedek bip çalıyor. | Orta | `audio.py:67-78`, `audio.py:503`, `sound_catalog.py:79-88` |
+| U9 | Açılıştaki giriş penceresi kapanana kadar Tk ana döngüsü dönmüyor; başka iş parçacığından `root.after()` `RuntimeError` veriyor. Listedeki, bugün de geçerli tek arayüz kusuru. | Orta | `app.py:3345-3358` |
+| U10 | "Bugün zil çalma" ve "duraklat" aç/kapa mantığında: aynı niyetle gelen iki istek birbirini geri alır (200 denemenin 200'ünde). Erteleme toplamı sınırsız: 30 ertelemeyle zil ertesi güne kayıyor, 33'te sessizce kayboluyor. | Orta | `app.py:2401-2444`, `scheduler.py:338-346` |
+| U11 | Çevrimdışı ilke testi sunucu modüllerini (`http.server`, `socketserver`, `ssl`) yakalamıyor; kaynak taraması ve `build_deb.py` yalnız üst düzey `*.py` görüyor (alt paket hem testten kaçar hem .deb'e girmez). | Orta | `test_packaging.py:194-206`, `tools/build_deb.py:67` |
+| U12 | `test_permissions` yalnız `OkulZiliApp` içindeki 18 adlı metotta çağrının varlığını arar; yeni bir uzak giriş noktasını yakalayamaz. 250 testin yalnız 3'ü gerçek iş parçacığı kullanıyor. | Orta | `tests/test_permissions.py:46-70` |
+| U13 | `stop()` neyi durdurduğunu bilmiyor: o an çalan ne ise (İstiklâl Marşı, planlı zil, başkasının anonsu) keser; kesilen planlı olay "bilgi" düzeyinde tamamlandı sayılır, yeniden çalmaz. Ayrıca kilit alımı ile bayrak temizliği arasına düşen durdurma kaybolur. | Düşük (bugün) / panelde tasarım kararı | `audio.py:481-487`, `audio.py:555-561`, `scheduler.py:535` |
+| U14 | Düşük: `playback_timeout_seconds` başlıktaki kare sayısına tavansız güvenir; `AlertLedger` kilitsiz ve 8 kayıtla sınırlı (yinelenen uyarı gerçek "kaçırılan zil"i panelden iter); `verify()` tanımsız profilde anında döner; `is_device_available` istisnası yedek bip zincirini atlar; teneffüs müziğinde sabit adlı geçici dosya çakışması. | Düşük | `audio.py:98-111`, `alerts.py:31-87`, `auth.py:114` |
+
+**Çürütülen iddialar:** "uzun anons zili kaçırır" (turun gördüğü yayında
+meşgul penceresi tasarlandığı gibi çalışıyor — kalan dar yarış U5);
+"PBKDF2 seli zili geciktirir" (ölçümde tur süresi değişmedi); "komut seli
+bildirim kuyruğunu taşırır" (kanıtlanamadı).
+
+**Düşünülmemiş hususlar (plana giren kararlar):**
+
+- *Tarayıcı kaynaklı saldırı:* yöneticinin tarayıcısında açık herhangi bir
+  web sayfası panele istek gönderebilir (CSRF) ya da alan adı oyunuyla
+  paneli okuyabilir (DNS rebinding). Saldırganın okul ağında olması
+  gerekmez. Önlem: yalnız POST, oturuma bağlı belirteç, `Origin` ve `Host`
+  başlığı denetimi.
+- *Parola:* yerel PIN ağdan hiç kabul edilmez; panelin ayrı, uzun parolası
+  ve ayrı deneme sayacı olur (U1, U2, U4).
+- *Alarm sesleri:* deprem/yangın/siren ve tören sesleri panelde varsayılan
+  olarak hiç sunulmaz (panik riski, U3).
+- *Durdurma ve susturma:* tören ya da ikaz çalarken uzaktan durdurma ayrı
+  onay ister; "zilleri duraklat" panelden sunulmaz (unutulan duraklatma
+  ertesi gün zilsiz okuldur); susturma/erteleme açık hedef durumla ve
+  üst sınırla çalışır (U10, U13).
+- *Sınav ve tören:* sınav penceresinde ve tören sırasında uzaktan anons
+  varsayılan olarak reddedilir, açık onayla aşılır.
+- *Geri dönüş ve yedek:* panel ayarı `ayarlar.json`'a girmez. Şema v8'e
+  yükseltilirse eski sürüm dosyayı tanımayıp tüm zil programını varsayılana
+  döndürür; paylaşım yedeği (`.okulzili`) de panel ayarını başka okula
+  taşır. Ayrı dosya (`uzak-erisim.json`) ikisini birden çözer; dosya
+  okunamıyorsa panel kapalıdır.
+- *KVKK:* serbest anons metni öğrenci adı içerebilir. Metin günlüğe
+  yazılmaz (yalnız uzunluk), üretilen ses önbelleğe girmez ve çalınınca
+  silinir, metin alanı tarayıcıya kaydedilmez, şablonlar ad içermeyen
+  kalıplardır.
+- *Hesap verebilirlik:* elle çalma bugün kim/hangi ses bilgisini günlüğe
+  yazmıyor. Panel eylemleri ayrı denetim izine (zaman, hesap etiketi,
+  istemci adresi, eylem, sonuç) yazılır; destek için dışa aktarımda adres
+  ve metin maskelenir.
+- *Görünürlük:* panel açıkken yerel pencerede kalıcı rozet, son uzak eylem
+  satırı, tepside bildirim ve tek tıkla acil kapatma.
+- *Paketli exe:* penceresiz derlemede `http.server`'ın varsayılan günlüğü
+  `sys.stderr` olmadığı için her isteği düşürür; günlük yolu ezilmeli ve
+  `--panel-kontrol` öz-testi eklenmeli. Windows'ta kapı çakışması
+  algılanmaz (`SO_EXCLUSIVEADDRUSE` gerekir). `ThreadingHTTPServer`'da
+  zaman aşımı, bağlantı ve gövde sınırı yoktur.
+- *Güvenlik duvarı:* kurucuda kural yok; kuralı kurucu değil uygulama
+  yazıp silmeli (otomatik başlatmadaki tek kod yolu deseni), yalnız
+  Özel/Etki alanı profili ve yerel alt ağ için. Kaldırmada kural da silinir.
+- *Güvenlik güncellemesi:* ağa açılan hizmet gömülü Python ile yalnız yeni
+  sürümle yamalanır; `surum.json`'a "en düşük güvenli sürüm" alanı.
+- *Çevrimdışı beyanı:* "ağa yalnız üç istisnayla çıkar" cümlesi MIMARI,
+  CLAUDE.md, README ve sitede yazılı; giden/gelen ayrımıyla tek kanonik
+  "Ağ kullanımı" bölümüne çevrilmeli.
+- *Metinden sese:* Piper pakete gömülemez (motor GPL-3.0; Türkçe ses
+  modelinin lisansı ticari olmayan/araştırma kısıtlı — web kaynaklarından
+  doğrulandı, hukuki görüş değildir). Windows OneCore "Tolga" bu makinede
+  var ve dosyaya sentez ~1 sn; her Windows kurulumunda bulunmayabilir,
+  yokluğu algılanmalı. Pardus'ta `espeak-ng` robotik ve kurulu olduğu
+  belirsiz. SAPI `<` ile başlayan metni komut sayıyor (doğrulandı): metin
+  temizlenmeli ve `SVSFIsNotXML` bayrağı kullanılmalı. Boş metin 0 kareli
+  WAV üretir ve okulda yedek bip duyulur: çalmadan önce süre doğrulaması.
+- *Sahada doğrulanmamış:* MEB okul ağında vekil ayarının yerel adresi
+  kesip kesmediği, Wi-Fi istemci yalıtımı, akıllı tahta/idare VLAN ayrımı.
+  SAHA-KABUL.md'ye "öğrenci Wi-Fi'ındaki telefondan sayfa açılıyor mu"
+  denemesi eklenir; açılıyorsa IP sınırlaması o okulda fiilen şarttır.
+
+### Faz 9 — Zemin sağlamlaştırma (panelden bağımsız, önce bu)
+
+Panel hiç yapılmasa da değerli; her madde birim testiyle gelir.
+
+**28.11.2026: dokuz madde uygulandı** (`faz-9-zemin-saglamlastirma` dalı;
+250 → 364 test, tamamı geçiyor; her iz bağımsız incelemeden geçti, bulunan
+16 inceleme bulgusu kapatıldı). Açık kalanlar: U2 (4 haneli nöbetçi PIN'i)
+ve U4'ün ağ yarısı Faz 10.4'teki ayrı panel parolasıyla çözülecek; U3'ün
+asıl kısmı (alarm onayının hizmet katmanına inmesi) Faz 10.1'de; ffmpeg
+dönüştürme yolu bu makinede ffmpeg olmadığı için yalnız sahte süreçle
+sınandı (Pardus sanal makinesinde doğrulanmalı); paketli exe öz-testleri
+koşulmadı.
+
+- [x] **9.1** `LoginThrottle`: kilit, tek adımda "dene ve kaydet", yazımda
+  benzersiz geçici dosya (U1, U4).
+- [x] **9.2** `ConfigRepository.save`: süreç içi kilit, benzersiz geçici
+  ad, temizlik hatasının `ConfigError`'a sarılması (U7).
+- [x] **9.3** Ses biçimi: `validate_wave` PCM/16 bit/1–2 kanal/8–48 kHz ve
+  azami süre denetler; içe aktarma 16 bit dışını dönüştürme yoluna sokar;
+  zaman aşımı her durumda tavanlıdır (U8, U14).
+- [x] **9.4** Çalma kimliği: `play()` kuşak numarası üretir, `stop()` kilit
+  altında bayrak kurar ve neyi kestiğini döndürür; kayıp durdurma kapanır
+  (U13).
+- [x] **9.5** Meşgul penceresi: pencere başlangıcı kilidin alındığı andan
+  ölçülür (U5); pencereye üst sınır ve "bekleyen ziller topluca çalmaz"
+  kuralı (U6).
+- [x] **9.6** Erteleme: olay başına ve toplamda üst sınır; susturma ve
+  duraklatma açık hedef durumlu yöntemler (U10).
+- [x] **9.7** Açılış: giriş penceresi beklenirken diğer iş parçacıklarının
+  `root.after` çağrıları güvenli kuyruğa alınır (U9).
+- [x] **9.8** Eşzamanlılık testleri: çalma/durdurma, erteleme/susturma,
+  ayar kaydı ve giriş denemesi için gerçek iş parçacıklı testler (U12).
+- [x] **9.9** `test_packaging` ve `build_deb.py` alt paketleri özyinelemeli
+  tarar; sunucu modülleri yasak listeye girer (U11).
+
+### Faz 10 — Hizmet katmanı ve yalnız bu bilgisayarda panel
+
+- [ ] **10.1** Tk'siz `services.py`: zil çal, kayıtlı anons, durdur,
+  sustur, ertele, durum anlık görüntüsü. Rol çağırandan gelir
+  (`auth.is_action_allowed`), pencere açılmaz; `app.py` aynı katmanı
+  kullanır. Çalınabilir sesler sabit izin listesinden seçilir (U3).
+- [ ] **10.2** `test_permissions` hizmet katmanını da denetler (U12).
+- [ ] **10.3** `remote_panel.py` (dördüncü bilinçli ağ istisnası, **gelen**
+  bağlantı, varsayılan kapalı, tembel import): `ThreadingHTTPServer`,
+  yalnız `127.0.0.1`. İstek zaman aşımı, 8 KB gövde sınırı, bağlantı
+  sınırı, yalnız GET/POST, `Host`/`Origin` denetimi, oturuma bağlı
+  belirteç, bellekte tutulan kısa ömürlü oturum (tekdüze saatle),
+  `HttpOnly` + `SameSite=Strict` çerez, tüm çıktıda HTML kaçışı ve içerik
+  güvenlik politikası, dış kaynak yok, günlük yolu ezilmiş.
+- [ ] **10.4** `uzak-erisim.json` (kendi şema sürümü, yedeğe girmez,
+  okunamıyorsa panel kapalı) ve ayrı panel parolası (en az 10 karakter,
+  PBKDF2, ayrı dosya), IP başına + genel deneme sınırı, aynı anda tek
+  doğrulama.
+- [ ] **10.5** Testler: panel kapalıyken `http.server` yüklenmemiş ve
+  dinleyen kapı yok; `Host`/CSRF/oturum/sınırlar; kapı çakışması;
+  yedekte panel ayarı yok. `--panel-kontrol` öz-testi `build.ps1`
+  zincirine eklenir.
+
+### Faz 11 — Yerel ağa açma
+
+- [ ] **11.1** Erişim kapsamı (üç durumlu ayar): **Yalnız bu bilgisayar**
+  (varsayılan) · **Yalnız listedeki adresler** (tek adres ya da alt ağ;
+  boş listeyle kaydedilemez) · **Yerel ağdaki tüm cihazlar**. IP
+  sınırlaması isteğe bağlıdır, parolanın yerine geçmez. Özel ağ dışı
+  adresler her kipte reddedilir; bu kuralı kapatan ayar yoktur. Yalnız
+  soketin karşı adresi kullanılır, iletim başlıkları yok sayılır.
+- [ ] **11.2** Bağlanma: yöneticinin seçtiği tek IPv4 arayüzü; adres
+  kaybolursa panel kapalı kalır ve uyarır (`0.0.0.0`'a düşmez).
+- [ ] **11.3** Risk bilgilendirmesi: paneli yalnız yerel yönetici açar;
+  açarken aşağıdaki maddeler gösterilir, onay zamanı günlüğe yazılır,
+  metin sürümü değişince yeniden onay istenir. Aynı metin KULLANIM.md'de
+  yer alır.
+  - Bu özellik zil bilgisayarını okul ağındaki cihazlara açar; kapalıyken
+    uygulama hiçbir bağlantı kabul etmez.
+  - Bağlantı şifresizdir; aynı ağdaki teknik bilgisi olan biri parolayı
+    görebilir. Panel parolasını başka hiçbir yerde kullanmayın.
+  - Akıllı tahtalar ya da öğrenci/misafir Wi-Fi'ı aynı ağdaysa panel
+    onlara da görünür: adres sınırlaması kullanın ve öğrenci ağındaki bir
+    cihazdan sayfanın açılmadığını deneyin.
+  - Adres sınırlaması ek engeldir, kimlik doğrulama değildir; adres taklit
+    edilebilir.
+  - Zil bilgisayarına ve izinli bilgisayarlara sabit adres verin (DHCP
+    rezervasyonu); adres değişirse hem yer imi hem liste bozulur.
+  - Modemde port yönlendirme yapmayın; panel internete açılmaz.
+  - Anonsta öğrencinin adını bir olayla birlikte anmayın; metin tüm
+    okula yayınlanır.
+  - Panel parolasını tarayıcıya kaydetmeyin; ortak bilgisayarda işiniz
+    bitince çıkış yapın; görev değişikliğinde parolayı değiştirin.
+  - Kullanmadığınız dönemde paneli kapatın; güncellemeleri izleyin.
+- [ ] **11.4** Güvenlik duvarı kuralını uygulama yazar/siler
+  (`--guvenlik-duvari-kur` / `-kaldir`; Özel/Etki alanı profili, yerel alt
+  ağ); kaldırıcı siler; sistem kontrolünde "panel açık ama kural yok" ve
+  tersi satırı.
+- [ ] **11.5** Yerel görünürlük: kalıcı "Ağ paneli AÇIK" rozeti, panel
+  adresi kutusu, son uzak eylem satırı, tepsi bildirimi, tek tıkla
+  kapatma, "tüm oturumları kapat".
+- [ ] **11.6** Denetim izi ayrı dosyada; anons metni ve parola yazılmaz;
+  dışa aktarımda adres maskelenir.
+- [ ] **11.7** Yayın kapısı: sınav penceresi, tören ve "bugün zil çalma"
+  sırasında varsayılan ret; sonraki zile sığmayan anons için uyarı; tören
+  çalarken durdurmaya ayrı onay; okul saati dışında yalnız durum.
+- [ ] **11.8** Belgeler: MIMARI "Ağ kullanımı" (giden/gelen tabloları),
+  GEREKSINIM yeni kimlikler, CLAUDE.md, README, KULLANIM (panel bölümü +
+  yazdırılabilir tek sayfa), SORUN-GIDERME, SAHA-KABUL (kapalıyken dinleyen
+  kapı yok; öğrenci ağından erişim denemesi), SECURITY.md, site metinleri.
+
+### Faz 12 — Metinden sese anons (ayrı ayar, varsayılan kapalı)
+
+- [ ] **12.1** Motor soyutlaması: Windows OneCore Türkçe sesi (varlığı
+  kayıt defterinden yoklanır), Linux'ta kuruluysa `espeak-ng`; motor yoksa
+  özellik panelde devre dışı ve nedeni yazılı. Uygulama ses modeli
+  dağıtmaz ve indirmez.
+- [ ] **12.2** Ortak metin normalleştirme (saf Python, testli): 300
+  karakter sınırı, denetim karakteri/emoji/`<>&` temizliği, Türkçeye
+  duyarlı büyük harf, en az bir harf şartı.
+- [ ] **12.3** Sentez: ayrı işçi, tek elemanlı kuyruk, zaman aşımlı alt
+  süreç, metin yalnız ortam değişkeni ya da standart girdiyle, gizli
+  pencere, `SVSFIsNotXML`; çıktı 0,3–45 sn ve PCM16 değilse reddedilir.
+- [ ] **12.4** Akış: yaz → kendi tarayıcında dinle → yayınla. Başa dikkat
+  tonu, ayrı anons ses düzeyi, anons çıkışı tanımlıysa oraya; çalınınca
+  dosya silinir, açılışta artıklar süpürülür.
+- [ ] **12.5** Şablonları yalnız yerel yönetici tanımlar; panel kullanıcısı
+  seçip yayınlar.
+
+**Karar bekleyenler (proje sahibine ait):** zil bilgisayarının işletim
+sistemi (Pardus'ta Tolga yok); panelde tek ortak parola mı, görev etiketli
+ayrı hesaplar mı; durdur/sustur/ertele ilk sürümde sunulsun mu; telefon
+erişimi; süreli açma (gün sonu / 30 gün / süresiz); kendinden imzalı TLS
+(ileri sürüm); Faz 9'un ayrı bir düzeltme sürümü (0.9.2) olarak mı, panelle
+birlikte (0.10.0) mi yayımlanacağı.
+
 ---
 
 ## 5. Öncelik özeti

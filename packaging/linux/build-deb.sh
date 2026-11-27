@@ -28,6 +28,8 @@ cp -R "$PROJECT_ROOT/vendor/customtkinter" "$BUILD_ROOT/usr/lib/okul-zili/vendor
 cp -R "$PROJECT_ROOT/vendor/darkdetect" "$BUILD_ROOT/usr/lib/okul-zili/vendor/"
 cp -R "$PROJECT_ROOT/vendor/packaging" "$BUILD_ROOT/usr/lib/okul-zili/vendor/"
 find "$BUILD_ROOT/usr/lib" -type d -name __pycache__ -prune -exec rm -rf {} +
+# build_deb.py ile aynı kural: derlenmiş dosyalar pakete girmez.
+find "$BUILD_ROOT/usr/lib/python3/dist-packages/okul_zili" -type f -name '*.py[co]' -exec rm -f {} +
 cp "$PROJECT_ROOT/packaging/linux/control" "$BUILD_ROOT/DEBIAN/control"
 cp "$PROJECT_ROOT/packaging/linux/postinst" "$BUILD_ROOT/DEBIAN/postinst"
 cp "$PROJECT_ROOT/packaging/linux/prerm" "$BUILD_ROOT/DEBIAN/prerm"

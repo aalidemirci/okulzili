@@ -14,7 +14,16 @@ from okul_zili.audio import PlaybackManager
 from okul_zili.calendar_engine import CalendarEngine
 from okul_zili.defaults import default_config
 from okul_zili.domain import DateRule, EventSpec, EventType, ExceptionKind
-from okul_zili.scheduler import STATE_IDENTITY_VERSION, BellScheduler, FakeClock, RunState
+from okul_zili.scheduler import (
+    BUSY_WINDOW_MAX_SECONDS,
+    DEFER_MAX_COUNT,
+    DEFER_MAX_TOTAL_MINUTES,
+    STATE_IDENTITY_VERSION,
+    BellScheduler,
+    DeferralRefused,
+    FakeClock,
+    RunState,
+)
 from tests.helpers import MockAudioBackend, write_wave
 
 
@@ -483,6 +492,565 @@ class SchedulerTests(unittest.TestCase):
             resumed = scheduler.tick()
             self.assertEqual(0, sum(kind == "file" for kind, _ in backend.calls))
             self.assertFalse(any("Uyku" in item.message for item in resumed))
+
+
+class _BlockingBackend(MockAudioBackend):
+    """İstenince ``play_file`` içinde bekleyen sahte arka uç (gerçek ses çalmaz)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.blocking = False
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def play_file(self, path: Path, device_id: str) -> None:
+        super().play_file(path, device_id)
+        if self.blocking:
+            self.entered.set()
+            self.release.wait(10)
+
+
+class Faz9SchedulerTests(unittest.TestCase):
+    """Faz 9: meşgul penceresi (U5, U6), erteleme sınırı ve hedef durum (U10), yazım kilidi (U14)."""
+
+    def _custom(self, directory: str, current: datetime, specs, backend=None, state=None):
+        root = Path(directory)
+        config = replace(default_config(), weekly_schedule={}, extra_events={0: tuple(specs)})
+        for relative in config.sounds.values():
+            write_wave(root / relative)
+        backend = backend or MockAudioBackend()
+        clock = FakeClock(current)
+        # Çalma yöneticisi zamanlayıcıyla aynı sahte tekdüze saati kullanır.
+        playback = PlaybackManager(backend, monotonic=clock.monotonic)
+        scheduler = BellScheduler(
+            config, CalendarEngine(config), playback, root, state or RunState(), clock
+        )
+        return scheduler, clock, backend, root
+
+    @staticmethod
+    def _files(backend: MockAudioBackend) -> list[str]:
+        return [value for kind, value in backend.calls if kind == "file"]
+
+    # --- 9.5a: pencere kilidin alındığı andan başlar (U5) ------------------
+
+    def test_broadcast_started_between_last_tick_and_due_time_does_not_miss_bell(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            spec = EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "Zil", "anons")
+            backend = _BlockingBackend()
+            scheduler, clock, _, root = self._custom(
+                directory, datetime(2026, 9, 7, 8, 59, 59), [spec], backend
+            )
+            self.assertEqual([], scheduler.tick())  # 08:59:59 — kilit boş görüldü
+            clock.advance(timedelta(milliseconds=500))  # 08:59:59.5: elle yayın başlar
+            backend.blocking = True
+            manual = threading.Thread(
+                target=scheduler.playback.play,
+                args=(root / scheduler.config.sounds["on_kasim_butun"], "varsayilan"),
+                kwargs={"label": "Elle yayın", "source": "elle"},
+            )
+            manual.start()
+            try:
+                self.assertTrue(backend.entered.wait(5))
+                clock.advance(timedelta(seconds=1))  # 09:00:00.5 — zilin vadesi geldi
+                self.assertAlmostEqual(1.0, scheduler.playback.busy_seconds())
+                first = scheduler.tick()
+                self.assertTrue(any("bekletildi" in item.message for item in first))
+                collected = list(first)
+                for _ in range(4):  # yayın dört dakika sürer
+                    clock.advance(timedelta(minutes=1))
+                    collected += scheduler.tick()
+                self.assertFalse(any("Kaçırılan" in item.message for item in collected))
+            finally:
+                backend.blocking = False
+                backend.release.set()
+                manual.join(timeout=5)
+            self.assertFalse(manual.is_alive())
+            clock.advance(timedelta(seconds=1))
+            notices = scheduler.tick()
+            self.assertFalse(any("Kaçırılan" in item.message for item in notices))
+            self.assertEqual(["on_kasim_butun.wav", "anons.wav"], self._files(backend))
+            self.assertTrue(notices[-1].result is not None and notices[-1].result.success)
+
+    def test_playback_without_busy_seconds_falls_back_to_observed_time(self) -> None:
+        # Kilit play() dışında tutulursa yönetici "ne zamandır meşgul" bilgisi
+        # veremez; pencere eskisi gibi turun gördüğü andan başlar.
+        with tempfile.TemporaryDirectory() as directory:
+            spec = EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "Zil", "anons")
+            scheduler, clock, backend, _ = self._custom(directory, datetime(2026, 9, 7, 8, 59), [spec])
+            self.assertTrue(scheduler.playback._lock.acquire(blocking=False))
+            try:
+                self.assertIsNone(scheduler.playback.busy_seconds())
+                scheduler.tick()
+                self.assertEqual(datetime(2026, 9, 7, 8, 59), scheduler._busy_since)
+            finally:
+                scheduler.playback._lock.release()
+
+    def test_broadcast_grabbing_lock_between_observation_and_play_does_not_miss_bell(self) -> None:
+        # D3 yarışı: tur kilidi boş gördü, play() anında başka yayın araya girdi.
+        with tempfile.TemporaryDirectory() as directory:
+            spec = EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "Zil", "anons")
+            scheduler, clock, backend, _ = self._custom(
+                directory, datetime(2026, 9, 7, 9, 0, 0, 500000), [spec]
+            )
+            playback = scheduler.playback
+            original_play = playback.play
+
+            def racing_play(*args, **kwargs):
+                playback.play = original_play  # type: ignore[method-assign]
+                self.assertTrue(playback._lock.acquire(blocking=False))  # araya giren yayın
+                return original_play(*args, **kwargs)
+
+            playback.play = racing_play  # type: ignore[method-assign]
+            first = scheduler.tick()
+            try:
+                self.assertTrue(any("bekletildi" in item.message for item in first))
+                self.assertEqual([], self._files(backend))
+                clock.advance(timedelta(minutes=3))  # tolerans (90 sn) çoktan doldu
+                self.assertFalse(any("Kaçırılan" in item.message for item in scheduler.tick()))
+            finally:
+                playback._lock.release()
+            clock.advance(timedelta(seconds=1))
+            notices = scheduler.tick()
+            self.assertFalse(any("Kaçırılan" in item.message for item in notices))
+            self.assertEqual(["anons.wav"], self._files(backend))
+
+    # --- 9.5b: pencerenin üst sınırı ve "topluca çalmaz" (U6) --------------
+
+    def test_chain_of_broadcasts_releases_exactly_one_bell(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            specs = [
+                EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "Z1", "anons"),
+                EventSpec(time(9, 10), EventType.ANNOUNCEMENT, "Z2", "anons"),
+                EventSpec(time(9, 40), EventType.ANNOUNCEMENT, "Z3", "anons"),
+                EventSpec(time(9, 45), EventType.ANNOUNCEMENT, "Z4", "anons"),
+                EventSpec(time(9, 48), EventType.ANNOUNCEMENT, "Z5", "anons"),
+            ]
+            scheduler, clock, backend, _ = self._custom(directory, datetime(2026, 9, 7, 8, 59, 30), specs)
+            playback = scheduler.playback
+            collected = []
+            self.assertTrue(playback._lock.acquire(blocking=False))
+            try:
+                step = 0
+                while clock.now() < datetime(2026, 9, 7, 9, 50):
+                    collected += scheduler.tick()
+                    clock.advance(timedelta(seconds=30))
+                    step += 1
+                    if step % 14 == 0:
+                        # Yedi dakikada bir yayın biter, hemen yenisi başlar.
+                        playback._lock.release()
+                        self.assertTrue(playback._lock.acquire(blocking=False))
+                collected += scheduler.tick()
+                # Yayın sürerken hiçbir zil çalmadı.
+                self.assertEqual([], self._files(backend))
+            finally:
+                playback._lock.release()
+            clock.advance(timedelta(seconds=1))  # 09:50:01 — zincir bitti
+            collected += scheduler.tick()
+            self.assertEqual(["anons.wav"], self._files(backend))
+            played = [item for item in collected if item.result is not None]
+            self.assertEqual(["Z5"], [item.event.label for item in played])
+            skipped = {
+                item.event.label: item
+                for item in collected
+                if "Yayın sürdüğü için çalınmadı" in item.message
+            }
+            self.assertEqual({"Z1", "Z2", "Z3", "Z4"}, set(skipped))
+            for item in skipped.values():
+                self.assertEqual("uyarı", item.level)
+                self.assertIsNone(item.result)
+            # Z1–Z3 üst sınırı aştı; Z4 sınır içindeydi ama topluca çalınmadı.
+            self.assertIn("dk bekledi", skipped["Z1"].message)
+            self.assertIn("topluca", skipped["Z4"].message)
+            self.assertIn("Z5", skipped["Z4"].message)
+            self.assertFalse(any("Kaçırılan" in item.message for item in collected))
+            self.assertEqual([], scheduler.tick())
+
+    def test_event_older_than_window_limit_is_recorded_not_played_late(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            spec = EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "Zil", "anons")
+            scheduler, clock, backend, _ = self._custom(directory, datetime(2026, 9, 7, 8, 59, 59), [spec])
+            self.assertTrue(scheduler.playback._lock.acquire(blocking=False))
+            try:
+                scheduler.tick()
+                clock.advance(timedelta(seconds=BUSY_WINDOW_MAX_SECONDS))  # 09:09:59 — sınırın içinde
+                self.assertFalse(any("çalınmadı" in item.message for item in scheduler.tick()))
+                clock.advance(timedelta(seconds=2))  # 09:10:01 — sınır aşıldı
+                notices = scheduler.tick()
+            finally:
+                scheduler.playback._lock.release()
+            self.assertEqual(1, len(notices))
+            self.assertEqual("uyarı", notices[0].level)
+            self.assertIn("Yayın sürdüğü için çalınmadı", notices[0].message)
+            clock.advance(timedelta(seconds=1))
+            self.assertEqual([], scheduler.tick())
+            self.assertEqual([], self._files(backend))
+
+    def test_pending_ceremony_is_preferred_over_later_plain_bell(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            specs = [
+                EventSpec(time(9, 0), EventType.CEREMONY, "Saygı duruşu", "anons", sequence=0),
+                EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "İstiklâl Marşı", "on_kasim_butun", sequence=1),
+                EventSpec(time(9, 2), EventType.ANNOUNCEMENT, "Zil", "ogretmen"),
+            ]
+            scheduler, clock, backend, _ = self._custom(directory, datetime(2026, 9, 7, 8, 59, 30), specs)
+            self.assertTrue(scheduler.playback._lock.acquire(blocking=False))
+            try:
+                scheduler.tick()
+                clock.advance(timedelta(minutes=3, seconds=30))  # 09:03
+                scheduler.tick()
+            finally:
+                scheduler.playback._lock.release()
+            clock.advance(timedelta(seconds=1))
+            notices = scheduler.tick()
+            # Tören dizisi (aynı saatteki iki olay) sırayla çalar, sonraki zil atlanır.
+            self.assertEqual(["anons.wav", "on_kasim_butun.wav"], self._files(backend))
+            skipped = [item for item in notices if "topluca" in item.message]
+            self.assertEqual(["Zil"], [item.event.label for item in skipped])
+
+    def test_without_ceremony_most_recent_pending_bell_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            specs = [
+                EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "Eski", "anons"),
+                EventSpec(time(9, 2), EventType.ANNOUNCEMENT, "Yeni", "ogretmen"),
+            ]
+            scheduler, clock, backend, _ = self._custom(directory, datetime(2026, 9, 7, 8, 59, 30), specs)
+            self.assertTrue(scheduler.playback._lock.acquire(blocking=False))
+            try:
+                scheduler.tick()
+                clock.advance(timedelta(minutes=3, seconds=30))
+                scheduler.tick()
+            finally:
+                scheduler.playback._lock.release()
+            clock.advance(timedelta(seconds=1))
+            notices = scheduler.tick()
+            self.assertEqual([Path(scheduler.config.sounds["ogretmen"]).name], self._files(backend))
+            self.assertEqual(["Eski"], [item.event.label for item in notices if "topluca" in item.message])
+
+    def test_bells_due_during_schedulers_own_long_sound_all_play(self) -> None:
+        # "Topluca çalmaz" yalnız DIŞ yayın pencerelerine uygulanır: zamanlayıcının
+        # kendi çaldığı uzun tören kaydı sırasında vadesi gelen iki zil, kayıt
+        # bitince eskisi gibi sırayla çalar.
+        with tempfile.TemporaryDirectory() as directory:
+            specs = [
+                EventSpec(time(9, 0), EventType.CEREMONY, "İstiklâl Marşı", "istiklal_sozlu"),
+                EventSpec(time(9, 1), EventType.ANNOUNCEMENT, "Öğrenci zili", "ogrenci"),
+                EventSpec(time(9, 2), EventType.ANNOUNCEMENT, "Öğretmen zili", "ogretmen"),
+            ]
+            holder: dict[str, FakeClock] = {}
+
+            class LongAnthemBackend(MockAudioBackend):
+                def play_file(self, path: Path, device_id: str) -> None:
+                    super().play_file(path, device_id)
+                    if path.name.startswith("istiklal"):
+                        holder["clock"].advance(timedelta(seconds=150))
+
+            backend = LongAnthemBackend()
+            scheduler, clock, _, _ = self._custom(
+                directory, datetime(2026, 9, 7, 9, 0), specs, backend
+            )
+            holder["clock"] = clock
+            collected = list(scheduler.tick())  # marş 09:00–09:02:30 çalar
+            self.assertFalse(scheduler._busy_window_external)
+            clock.advance(timedelta(seconds=1))
+            collected += scheduler.tick()
+            names = [Path(scheduler.config.sounds[key]).name for key in ("istiklal_sozlu", "ogrenci", "ogretmen")]
+            self.assertEqual(names, self._files(backend))
+            self.assertFalse(any("çalınmadı" in item.message for item in collected))
+            self.assertFalse(any("Kaçırılan" in item.message for item in collected))
+
+    def test_external_broadcast_after_own_sound_still_collapses_pending_bells(self) -> None:
+        # Kendi çalmasına bitişik bir dış yayın araya girerse pencere dış yayın
+        # penceresi sayılır ve bekleyenlerden yalnız sonuncusu çalar.
+        with tempfile.TemporaryDirectory() as directory:
+            specs = [
+                EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "Uzun", "on_kasim_butun"),
+                EventSpec(time(9, 1), EventType.ANNOUNCEMENT, "Eski", "anons"),
+                EventSpec(time(9, 2), EventType.ANNOUNCEMENT, "Yeni", "ogretmen"),
+            ]
+            holder: dict[str, FakeClock] = {}
+
+            class LongBackend(MockAudioBackend):
+                def play_file(self, path: Path, device_id: str) -> None:
+                    super().play_file(path, device_id)
+                    if path.name.startswith("on_kasim"):
+                        holder["clock"].advance(timedelta(seconds=150))
+
+            backend = LongBackend()
+            scheduler, clock, _, _ = self._custom(
+                directory, datetime(2026, 9, 7, 9, 0), specs, backend
+            )
+            holder["clock"] = clock
+            scheduler.tick()  # 09:00–09:02:30 kendi çalması
+            self.assertTrue(scheduler.playback._lock.acquire(blocking=False))  # elle yayın
+            try:
+                clock.advance(timedelta(seconds=1))
+                scheduler.tick()
+                clock.advance(timedelta(seconds=30))
+                scheduler.tick()
+            finally:
+                scheduler.playback._lock.release()
+            clock.advance(timedelta(seconds=1))
+            notices = scheduler.tick()
+            self.assertTrue(scheduler._busy_window_external)
+            self.assertEqual(
+                ["on_kasim_butun.wav", Path(scheduler.config.sounds["ogretmen"]).name],
+                self._files(backend),
+            )
+            self.assertEqual(
+                ["Eski"], [item.event.label for item in notices if "topluca" in item.message]
+            )
+
+    def test_events_outside_busy_window_still_play_in_order(self) -> None:
+        # "Topluca çalmaz" kuralı yalnız meşgul penceresinde bekleyenlere uygulanır.
+        with tempfile.TemporaryDirectory() as directory:
+            specs = [
+                EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "Bir", "anons"),
+                EventSpec(time(9, 1), EventType.ANNOUNCEMENT, "İki", "ogretmen"),
+            ]
+            scheduler, _, backend, _ = self._custom(directory, datetime(2026, 9, 7, 9, 1, 10), specs)
+            scheduler.tick()
+            self.assertEqual(2, len(self._files(backend)))
+
+    # --- 9.6: erteleme sınırları (U10) -------------------------------------
+
+    def _default(self, directory: str, current: datetime, state=None):
+        root = Path(directory)
+        config = default_config()
+        for relative in config.sounds.values():
+            write_wave(root / relative)
+        backend = MockAudioBackend()
+        clock = FakeClock(current)
+        scheduler = BellScheduler(
+            config, CalendarEngine(config), PlaybackManager(backend), root, state or RunState(), clock
+        )
+        return scheduler, clock, backend
+
+    def test_deferral_count_is_limited_per_event(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            spec = EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "Zil", "anons")
+            scheduler, clock, backend, _ = self._custom(directory, datetime(2026, 9, 7, 8, 50), [spec])
+            allowance = scheduler.deferral_allowance()
+            self.assertEqual(
+                (DEFER_MAX_COUNT, DEFER_MAX_TOTAL_MINUTES),
+                (allowance.remaining_count, allowance.remaining_minutes),
+            )
+            self.assertTrue(allowance.can_defer)
+            target = scheduler.next_event().event_id
+            for index in range(DEFER_MAX_COUNT):
+                deferred = scheduler.defer_next(5)
+                self.assertEqual(target, deferred.event_id)
+                self.assertEqual(
+                    datetime(2026, 9, 7, 9, 0) + timedelta(minutes=5 * (index + 1)),
+                    deferred.scheduled_at,
+                )
+            spent = scheduler.deferral_allowance()
+            self.assertEqual(
+                (DEFER_MAX_COUNT, 15, 0, 0, False),
+                (spent.used_count, spent.used_minutes, spent.remaining_count, spent.remaining_minutes, spent.can_defer),
+            )
+            with self.assertRaises(DeferralRefused) as caught:
+                scheduler.defer_next(5)
+            self.assertIn(f"en çok {DEFER_MAX_COUNT} kez", str(caught.exception))
+            self.assertIsInstance(caught.exception, ValueError)
+            # Ret durumu değiştirmedi; zil ertelenen saatte bir kez çalar.
+            self.assertEqual(datetime(2026, 9, 7, 9, 15), scheduler.next_event().scheduled_at)
+            clock.set(datetime(2026, 9, 7, 9, 15))
+            scheduler.tick()
+            self.assertEqual(["anons.wav"], self._files(backend))
+            self.assertEqual(0, scheduler.state.defer_count(target))
+
+    def test_each_upcoming_event_has_its_own_allowance(self) -> None:
+        # Erteleme "sıradaki" olaya uygulanır: 08:18 ertelenince sıradaki olay
+        # 08:20 olur; ardışık istekler tek bir zili gün sonuna itemez (U10).
+        with tempfile.TemporaryDirectory() as directory:
+            scheduler, _, _ = self._default(directory, datetime(2026, 9, 7, 8, 17))
+            first = scheduler.defer_next(5)
+            second = scheduler.defer_next(5)
+            self.assertNotEqual(first.event_id, second.event_id)
+            self.assertEqual(datetime(2026, 9, 7, 8, 23), first.scheduled_at)
+            self.assertEqual(datetime(2026, 9, 7, 8, 25), second.scheduled_at)
+            for _ in range(40):
+                try:
+                    scheduler.defer_next(5)
+                except DeferralRefused:
+                    break
+            else:
+                self.fail("Erteleme hiç reddedilmedi.")
+            latest = max(scheduler.state.deferred.values())
+            self.assertEqual(date(2026, 9, 7), latest.date())
+            self.assertTrue(all(count <= DEFER_MAX_COUNT for count in scheduler.state.defer_counts.values()))
+
+    def test_deferral_total_minutes_are_limited(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            spec = EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "Zil", "anons")
+            scheduler, _, _, _ = Faz9SchedulerTests._custom(self, directory, datetime(2026, 9, 7, 8, 50), [spec])
+            scheduler.defer_next(20)
+            with self.assertRaises(DeferralRefused) as caught:
+                scheduler.defer_next(15)
+            self.assertIn(f"toplamda en çok {DEFER_MAX_TOTAL_MINUTES} dakika", str(caught.exception))
+            self.assertIn("kalan erteleme hakkı 10 dakika", str(caught.exception))
+            self.assertEqual(10, scheduler.deferral_allowance().remaining_minutes)
+            self.assertEqual(datetime(2026, 9, 7, 9, 30), scheduler.defer_next(10).scheduled_at)
+            self.assertEqual(0, scheduler.deferral_allowance().remaining_minutes)
+            with self.assertRaises(DeferralRefused):
+                scheduler.defer_next(1)
+
+    def test_event_cannot_be_deferred_past_its_own_day(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            spec = EventSpec(time(23, 50), EventType.ANNOUNCEMENT, "Gece anonsu", "anons")
+            scheduler, _, _, _ = self._custom(directory, datetime(2026, 9, 7, 23, 40), [spec])
+            self.assertEqual(9, scheduler.deferral_allowance().remaining_minutes)
+            with self.assertRaises(DeferralRefused) as caught:
+                scheduler.defer_next(20)
+            self.assertIn("kendi gününün dışına ertelenemez", str(caught.exception))
+            self.assertEqual(datetime(2026, 9, 7, 23, 50), scheduler.next_event().scheduled_at)
+            self.assertEqual(datetime(2026, 9, 7, 23, 55), scheduler.defer_next(5).scheduled_at)
+
+    def test_concurrent_deferrals_respect_the_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            spec = EventSpec(time(9, 0), EventType.ANNOUNCEMENT, "Zil", "anons")
+            state = RunState(Path(directory) / "durum.json")
+            scheduler, _, _, _ = self._custom(directory, datetime(2026, 9, 7, 8, 50), [spec], state=state)
+            barrier = threading.Barrier(8)
+            outcomes: list[str] = []
+            guard = threading.Lock()
+
+            def worker() -> None:
+                barrier.wait(timeout=5)
+                try:
+                    scheduler.defer_next(5)
+                    outcome = "ertelendi"
+                except DeferralRefused:
+                    outcome = "reddedildi"
+                with guard:
+                    outcomes.append(outcome)
+
+            workers = [threading.Thread(target=worker) for _ in range(8)]
+            for item in workers:
+                item.start()
+            for item in workers:
+                item.join(timeout=10)
+            self.assertEqual(DEFER_MAX_COUNT, outcomes.count("ertelendi"))
+            self.assertEqual(8 - DEFER_MAX_COUNT, outcomes.count("reddedildi"))
+            self.assertEqual(datetime(2026, 9, 7, 9, 15), scheduler.next_event().scheduled_at)
+            restored = RunState(Path(directory) / "durum.json")
+            self.assertEqual([DEFER_MAX_COUNT], list(restored.defer_counts.values()))
+
+    def test_deferral_count_survives_restart_and_clears_when_event_completes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "durum.json"
+            first = RunState(path)
+            first.now = lambda: datetime(2026, 9, 7, 8, 0)
+            first.defer("olay", datetime(2026, 9, 7, 8, 25))
+            first.defer("olay", datetime(2026, 9, 7, 8, 30))
+            restored = RunState(path)
+            restored.now = first.now
+            self.assertEqual(2, restored.defer_count("olay"))
+            restored.mark("olay", datetime(2026, 9, 7, 8, 30))
+            self.assertEqual(0, restored.defer_count("olay"))
+            self.assertNotIn("olay", json.loads(path.read_text(encoding="utf-8"))["defer_counts"])
+            # Sayaçsız eski dosya: ertelenmiş olay bir kez ertelenmiş sayılır.
+            path.write_text(
+                json.dumps({
+                    "identity_version": STATE_IDENTITY_VERSION,
+                    "completed": {},
+                    "deferred": {"eski": "2026-09-07T08:25:00"},
+                    "muted_until": None,
+                }),
+                encoding="utf-8",
+            )
+            self.assertEqual(1, RunState(path).defer_count("eski"))
+
+    # --- 9.6: hedef durumlu sessize alma / duraklatma ----------------------
+
+    def test_set_muted_today_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            scheduler, _, backend = self._default(directory, datetime(2026, 9, 7, 8, 20))
+            self.assertFalse(scheduler.is_muted())
+            self.assertTrue(scheduler.set_muted_today(True))
+            self.assertFalse(scheduler.set_muted_today(True))
+            self.assertTrue(scheduler.is_muted())
+            self.assertEqual(datetime.combine(date(2026, 9, 7), time.max), scheduler.state.muted_until)
+            notices = scheduler.tick()
+            self.assertTrue(any("Sessize alma" in item.message for item in notices))
+            self.assertTrue(scheduler.set_muted_today(False))
+            self.assertFalse(scheduler.set_muted_today(False))
+            self.assertFalse(scheduler.is_muted())
+            self.assertEqual(0, sum(kind == "file" for kind, _ in backend.calls))
+
+    def test_concurrent_identical_mute_requests_do_not_cancel_each_other(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            state = RunState(Path(directory) / "durum.json")
+            scheduler, _, _ = self._default(directory, datetime(2026, 9, 7, 8, 0), state)
+            for target in (True, False, True):
+                barrier = threading.Barrier(16)
+                changed: list[bool] = []
+
+                def worker() -> None:
+                    barrier.wait(timeout=5)
+                    changed.append(scheduler.set_muted_today(target))
+
+                workers = [threading.Thread(target=worker) for _ in range(16)]
+                for item in workers:
+                    item.start()
+                for item in workers:
+                    item.join(timeout=10)
+                self.assertEqual(target, scheduler.is_muted())
+                self.assertEqual(1, changed.count(True))
+            self.assertIsNotNone(RunState(Path(directory) / "durum.json").muted_until)
+
+    def test_set_paused_is_idempotent_and_drives_tick(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            scheduler, clock, backend = self._default(directory, datetime(2026, 9, 7, 8, 20))
+            self.assertFalse(scheduler.paused)
+            self.assertTrue(scheduler.set_paused(True))
+            self.assertFalse(scheduler.set_paused(True))
+            self.assertTrue(scheduler.paused)
+            notices = scheduler.tick()  # paused verilmedi: kendi durumu geçerli
+            self.assertTrue(any("duraklatıldığı için" in item.message for item in notices))
+            self.assertEqual(0, sum(kind == "file" for kind, _ in backend.calls))
+            self.assertTrue(scheduler.set_paused(False))
+            self.assertFalse(scheduler.set_paused(False))
+            clock.set(datetime(2026, 9, 8, 8, 18))
+            scheduler.tick()
+            self.assertEqual(1, sum(kind == "file" for kind, _ in backend.calls))
+
+    # --- U14: durum dosyası yazımı durum kilidini tutmaz --------------------
+
+    def test_slow_state_write_does_not_block_readers_and_keeps_latest(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "durum.json"
+            state = RunState(path)
+            entered = threading.Event()
+            release = threading.Event()
+            real_fsync = __import__("os").fsync
+
+            def slow_fsync(descriptor: int) -> None:
+                entered.set()
+                release.wait(10)
+                real_fsync(descriptor)
+
+            with mock.patch("okul_zili.scheduler.os.fsync", side_effect=slow_fsync):
+                writer = threading.Thread(target=state.mark, args=("ilk",))
+                writer.start()
+                try:
+                    self.assertTrue(entered.wait(5))
+                    # Disk beklerken okuma ve yeni kayıt kilide takılmaz.
+                    seen: list[bool] = []
+                    reader = threading.Thread(target=lambda: seen.append(state.contains("ilk")))
+                    reader.start()
+                    reader.join(timeout=2)
+                    self.assertFalse(reader.is_alive())
+                    self.assertEqual([True], seen)
+                    second = threading.Thread(target=state.mark, args=("ikinci",))
+                    second.start()
+                finally:
+                    release.set()
+                writer.join(timeout=5)
+                second.join(timeout=5)
+            self.assertFalse(writer.is_alive() or second.is_alive())
+            self.assertEqual({"ilk", "ikinci"}, set(RunState(path).completed))
+            self.assertIsNone(state.save_error)
 
 
 if __name__ == "__main__":

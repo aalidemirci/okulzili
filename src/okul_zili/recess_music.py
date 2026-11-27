@@ -4,9 +4,15 @@ from array import array
 from datetime import datetime
 from pathlib import Path
 import threading
+import uuid
 import wave
 
-from .audio import PlatformAudioBackend, scale_pcm16, validate_wave
+from .audio import (
+    MAX_MUSIC_DURATION_SECONDS,
+    PlatformAudioBackend,
+    scale_pcm16,
+    validate_wave,
+)
 
 
 def scaled_wave(source: Path, destination: Path, volume_percent: int) -> Path:
@@ -20,7 +26,9 @@ def scaled_wave(source: Path, destination: Path, volume_percent: int) -> Path:
         samples.frombytes(input_wave.readframes(input_wave.getnframes()))
     samples = scale_pcm16(samples, volume)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(f".{destination.name}.yeni")
+    # Benzersiz ad: aynı hedefe eşzamanlı iki ölçekleme birbirinin geçici
+    # dosyasını ezmez/silmez (U14).
+    temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.yeni")
     try:
         with wave.open(str(temporary), "wb") as output_wave:
             output_wave.setparams(parameters)
@@ -41,6 +49,9 @@ class RecessMusicManager:
         self._generation = 0
         self._active = False
         self._cancel = threading.Event()
+        # Son start() çağrısı dosya yüzünden reddedildiyse Türkçe gerekçesi;
+        # çağıran (uygulama) günlüğe ve uyarı paneline düşürür.
+        self.last_error = ""
 
     @property
     def active(self) -> bool:
@@ -58,9 +69,18 @@ class RecessMusicManager:
 
         Ölçekleme (uzun bir parçada saniyeler sürebilir) çağıran iş parçacığında
         değil işçide yapılır; Tk ana döngüsü donmaz (D5).
+
+        ``False`` dönerse ve neden dosyaysa (yok, bozuk, 16 bit PCM değil,
+        ``MAX_MUSIC_DURATION_SECONDS`` sınırından uzun) gerekçe ``last_error``
+        alanındadır; süre dolmuşsa (``stop_at`` geçmiş) alan boş kalır.
         """
-        valid, _ = validate_wave(source)
-        if not valid or stop_at <= datetime.now():
+        self.last_error = ""
+        if stop_at <= datetime.now():
+            return False
+        # Müzik için süre sınırı zil/tören sınırından (15 dk) geniştir.
+        valid, detail = validate_wave(source, max_duration_seconds=MAX_MUSIC_DURATION_SECONDS)
+        if not valid:
+            self.last_error = detail
             return False
         cache_name = f"{source.stem}-yuzde-{max(0, min(40, volume_percent))}.wav"
         cached = self.cache_dir / cache_name
@@ -77,12 +97,13 @@ class RecessMusicManager:
                 if not cached.exists() or cached.stat().st_mtime < source.stat().st_mtime:
                     scaled_wave(source, cached, volume_percent)
                 while datetime.now() < stop_at:
-                    if cancel.is_set():
-                        break
+                    # İptal denetimi ile arka uç hazırlığı stop() ile aynı kilit
+                    # altında: araya düşen durdurma, hazırlığın bayrağı
+                    # temizlemesiyle kaybolup parçayı baştan çaldıramaz (U14).
                     with self._lock:
-                        if generation != self._generation:
+                        if cancel.is_set() or generation != self._generation:
                             break
-                    self.backend.prepare_playback()
+                        self.backend.prepare_playback()
                     if not self.backend.is_device_available(device_id):
                         break
                     self.backend.play_file(cached, device_id)
@@ -112,5 +133,6 @@ class RecessMusicManager:
             self._cancel.set()
             self._generation += 1
             self._active = False
-        self.backend.stop_playback()
+            # Kilit altında: işçinin "iptal denetimi + hazırlık" adımıyla yarışmaz.
+            self.backend.stop_playback()
         return was_active

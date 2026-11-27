@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 import json
 import os
 from pathlib import Path
@@ -12,7 +12,7 @@ from typing import Callable, Iterable, Protocol
 
 from .audio import PlaybackManager, PlaybackResult
 from .calendar_engine import CalendarEngine
-from .domain import BellEvent, SchoolConfig
+from .domain import BellEvent, EventType, SchoolConfig
 
 
 # Duvar saatiyle monotonik sayaç arasındaki bu eşiği aşan pozitif kayma,
@@ -32,6 +32,18 @@ COMPLETED_RETENTION_DAYS = 7
 
 # Ardışık meşgul aralıkları arasında bu kadar kısa boşluk tek pencere sayılır.
 BUSY_WINDOW_MERGE_SECONDS = 5.0
+
+# Meşgul penceresinin üst sınırı (U6). Yayın sürerken vadesi gelen zil en çok
+# bu kadar bekletilir; planlanan saati bundan eskiyse "yayın sürdüğü için
+# çalınmadı" diye kaydedilir, geç çalınmaz. 10 dakika: paketteki en uzun kayıt
+# (10 Kasım siren + İstiklâl Marşı, ~182 sn) üç kez arka arkaya sığar; öte
+# yandan bir teneffüs kadar gecikmiş zil artık yanlış bloğun zilidir.
+BUSY_WINDOW_MAX_SECONDS = 600
+
+# Erteleme sınırları (U10): bir olay en çok bu kadar kez ve toplamda en çok bu
+# kadar dakika ertelenebilir; hiçbir olay kendi gününün dışına ertelenemez.
+DEFER_MAX_COUNT = 3
+DEFER_MAX_TOTAL_MINUTES = 30
 
 
 class Clock(Protocol):
@@ -85,13 +97,24 @@ class RunState:
     * Okunamayan dosya silinmez, ``.bozuk-<tarih>`` kopyasıyla kenara alınır
       ve ``needs_resync`` işaretlenir.
     * ``completed`` zaman damgalıdır; yedi günden eski kayıtlar düşer.
+    * Dosya yazımı (fsync) durum kilidi DIŞINDA yapılır (U14): anlık görüntü
+      kilit altında alınır, sıra numarasıyla ayrı bir yazım kilidinde diske
+      geçer. Yavaş disk, o sırada durumu okuyan zamanlayıcı turunu ya da
+      arayüzü bekletmez; eski anlık görüntü yenisinin üzerine yazamaz.
     """
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path
         self._lock = threading.RLock()
+        # Yazım sırası: _io_lock alınırken _lock TUTULMAZ (kilit sırası hep
+        # _io_lock -> _lock).
+        self._io_lock = threading.Lock()
+        self._save_sequence = 0
+        self._attempted_sequence = 0
         self.completed: dict[str, datetime] = {}
         self.deferred: dict[str, datetime] = {}
+        # Olay başına kaç kez ertelendiği (U10); yeniden başlatmada korunur.
+        self.defer_counts: dict[str, int] = {}
         self.muted_until: datetime | None = None
         self.needs_resync = False
         self.recovery_note: str | None = None
@@ -134,6 +157,13 @@ class RunState:
                 str(event_id): datetime.fromisoformat(str(value))
                 for event_id, value in dict(raw.get("deferred", {})).items()
             }
+            # Eski sürüm dosyasında sayaç yoktur: ertelenmiş her olay bir kez
+            # ertelenmiş sayılır.
+            counts_raw = dict(raw.get("defer_counts", {}))
+            self.defer_counts = {
+                event_id: max(1, int(counts_raw.get(event_id, 1)))
+                for event_id in self.deferred
+            }
             if raw.get("muted_until"):
                 self.muted_until = datetime.fromisoformat(str(raw["muted_until"]))
             version = int(raw.get("identity_version", 1))
@@ -147,6 +177,7 @@ class RunState:
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             self.completed = {}
             self.deferred = {}
+            self.defer_counts = {}
             self.muted_until = None
             self.needs_resync = True
             self.recovery_level = "uyarı"
@@ -178,7 +209,9 @@ class RunState:
         with self._lock:
             self.completed[event_id] = scheduled_at or self.now()
             self.deferred.pop(event_id, None)
-            self._save()
+            self.defer_counts.pop(event_id, None)
+            pending = self._snapshot()
+        self._write(pending)
 
     def mark_many(self, events: Iterable[BellEvent]) -> int:
         """Birden çok olayı tek yazımla tamamlandı sayar; sayısını döndürür."""
@@ -187,19 +220,29 @@ class RunState:
             for event in events:
                 self.completed[event.event_id] = event.scheduled_at
                 self.deferred.pop(event.event_id, None)
+                self.defer_counts.pop(event.event_id, None)
                 count += 1
-            self._save()
-            return count
+            pending = self._snapshot()
+        self._write(pending)
+        return count
 
     def finish_resync(self) -> None:
         with self._lock:
             self.needs_resync = False
-            self._save()
+            pending = self._snapshot()
+        self._write(pending)
 
     def defer(self, event_id: str, scheduled_at: datetime) -> None:
         with self._lock:
             self.deferred[event_id] = scheduled_at
-            self._save()
+            self.defer_counts[event_id] = self.defer_counts.get(event_id, 0) + 1
+            pending = self._snapshot()
+        self._write(pending)
+
+    def defer_count(self, event_id: str) -> int:
+        """Olayın bugüne dek kaç kez ertelendiği."""
+        with self._lock:
+            return self.defer_counts.get(event_id, 0)
 
     def effective_time(self, event: BellEvent) -> datetime:
         with self._lock:
@@ -208,7 +251,8 @@ class RunState:
     def set_muted_until(self, value: datetime | None) -> None:
         with self._lock:
             self.muted_until = value
-            self._save()
+            pending = self._snapshot()
+        self._write(pending)
 
     def is_muted(self, now: datetime) -> bool:
         with self._lock:
@@ -230,10 +274,16 @@ class RunState:
         self.deferred = {
             event_id: value for event_id, value in self.deferred.items() if value >= cutoff
         }
+        self.defer_counts = {
+            event_id: value
+            for event_id, value in self.defer_counts.items()
+            if event_id in self.deferred
+        }
 
-    def _save(self) -> None:
+    def _snapshot(self) -> tuple[int, str] | None:
+        """Kilit altında çağrılır: yazılacak içeriği ve sıra numarasını üretir."""
         if not self.path:
-            return
+            return None
         self._prune(self.now())
         payload = json.dumps(
             {
@@ -246,30 +296,72 @@ class RunState:
                     event_id: value.isoformat()
                     for event_id, value in sorted(self.deferred.items())
                 },
+                "defer_counts": dict(sorted(self.defer_counts.items())),
                 "muted_until": self.muted_until.isoformat() if self.muted_until else None,
             },
             indent=2,
         )
-        temporary = self.path.with_suffix(".tmp")
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with temporary.open("w", encoding="utf-8", newline="\n") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.path)
-        except OSError as exc:
-            # Yazma hatası zil motorunu durdurmaz: bellek içi durum geçerli
-            # kalır, hata bir kez raporlanır, sonraki yazımda yeniden denenir.
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
-            self.save_error = str(exc)
+        self._save_sequence += 1
+        return self._save_sequence, payload
+
+    def _save(self) -> None:
+        """Geriye uyumluluk: anlık görüntüyü alıp yazar."""
+        with self._lock:
+            pending = self._snapshot()
+        self._write(pending)
+
+    def _write(self, pending: tuple[int, str] | None) -> None:
+        """Anlık görüntüyü diske geçirir; durum kilidi TUTULMADAN çağrılır."""
+        if pending is None or self.path is None:
             return
-        if self.save_error is not None:
-            self.save_error = None
-            self._save_error_reported = False
+        sequence, payload = pending
+        with self._io_lock:
+            if sequence < self._attempted_sequence:
+                # Daha yeni bir anlık görüntü zaten yazıldı (ya da denendi);
+                # eskisi onun üzerine yazılmaz.
+                return
+            self._attempted_sequence = sequence
+            temporary = self.path.with_suffix(".tmp")
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, self.path)
+            except OSError as exc:
+                # Yazma hatası zil motorunu durdurmaz: bellek içi durum geçerli
+                # kalır, hata bir kez raporlanır, sonraki yazımda yeniden denenir.
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                with self._lock:
+                    self.save_error = str(exc)
+                return
+            with self._lock:
+                if self.save_error is not None:
+                    self.save_error = None
+                    self._save_error_reported = False
+
+
+class DeferralRefused(ValueError):
+    """Erteleme sınırı aşıldığı için reddedildi; ileti kullanıcıya gösterilir."""
+
+
+@dataclass(frozen=True, slots=True)
+class DeferralAllowance:
+    """Sıradaki olayın kalan erteleme hakkı (U10)."""
+
+    event: BellEvent
+    used_count: int
+    used_minutes: int
+    remaining_count: int
+    remaining_minutes: int
+
+    @property
+    def can_defer(self) -> bool:
+        return self.remaining_count > 0 and self.remaining_minutes > 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,13 +397,22 @@ class BellScheduler:
         self._last_monotonic: float | None = None
         self._lock = threading.RLock()
         self._tick_lock = threading.Lock()
+        # Erteleme/sessize alma/duraklatma komutlarını birbirine göre sıraya
+        # koyar. Durum dosyası yazımı bu kilit altında, ama ``_lock`` DIŞINDA
+        # yapılır; yavaş disk tur başlangıcını ve pano sorgularını bekletmez.
+        self._command_lock = threading.Lock()
+        self._paused = False
         self._busy_notified: set[str] = set()
-        # Meşgul penceresi (D4): oynatma kilidinin dolu görüldüğü ilk an ve
-        # bilinen son meşgul aralık. Aralık içinde vadesi gelen olayın gecikmesi
+        # Meşgul penceresi (D4): oynatma kilidinin ALINDIĞI an (U5; yönetici
+        # bildirmiyorsa dolu görüldüğü ilk an) ve bilinen son meşgul aralık. Aralık içinde vadesi gelen olayın gecikmesi
         # aralığın bitişinden ölçülür; uzun tören/AFAD kaydı ya da elle yayın
         # sırasında vadesi gelen zil toleransı aşıp kaçırılmaz.
         self._busy_since: datetime | None = None
         self._busy_window: tuple[datetime, datetime] | None = None
+        # Pencereye zamanlayıcının kendi çalması DIŞINDA bir yayın (elle yayın,
+        # anons, araya giren başka çalma) karıştı mı? "Bekleyen ziller topluca
+        # çalmaz" kuralı (U6) yalnız böyle pencerelere uygulanır.
+        self._busy_window_external = False
         self._recovery_reported = False
 
     def update_config(self, config: SchoolConfig, engine: CalendarEngine) -> None:
@@ -323,44 +424,158 @@ class BellScheduler:
     def events_for(self, day: date) -> tuple[BellEvent, ...]:
         return self.engine.resolve(day).events
 
-    def next_event(self, now: datetime | None = None) -> BellEvent | None:
+    def _next_pair(self, now: datetime | None = None) -> tuple[BellEvent, BellEvent] | None:
+        """Sıradaki olayın (özgün, ertelenmiş saatli) çifti."""
         with self._lock:
             current = now or self.clock.now()
-            candidates: list[BellEvent] = []
+            candidates: list[tuple[BellEvent, BellEvent]] = []
             for offset in range(-1, 8):
                 day = current.date() + timedelta(days=offset)
                 for event in self.events_for(day):
                     effective = replace(event, scheduled_at=self.state.effective_time(event))
                     if effective.scheduled_at > current and not self.state.contains(event.event_id):
-                        candidates.append(effective)
-            return min(candidates, key=lambda item: (item.scheduled_at, item.sequence), default=None)
+                        candidates.append((event, effective))
+            return min(
+                candidates,
+                key=lambda pair: (pair[1].scheduled_at, pair[1].sequence),
+                default=None,
+            )
+
+    def next_event(self, now: datetime | None = None) -> BellEvent | None:
+        pair = self._next_pair(now)
+        return pair[1] if pair is not None else None
+
+    def _allowance(self, original: BellEvent, effective: BellEvent) -> DeferralAllowance:
+        used_count = self.state.defer_count(original.event_id)
+        used_minutes = max(
+            0, int((effective.scheduled_at - original.scheduled_at).total_seconds() // 60)
+        )
+        end_of_day = datetime.combine(original.scheduled_at.date(), time.max)
+        until_midnight = max(0, int((end_of_day - effective.scheduled_at).total_seconds() // 60))
+        remaining_count = max(0, DEFER_MAX_COUNT - used_count)
+        remaining_minutes = max(0, min(DEFER_MAX_TOTAL_MINUTES - used_minutes, until_midnight))
+        if remaining_count == 0:
+            remaining_minutes = 0
+        return DeferralAllowance(effective, used_count, used_minutes, remaining_count, remaining_minutes)
+
+    def deferral_allowance(self, now: datetime | None = None) -> DeferralAllowance | None:
+        """Sıradaki olayın kalan erteleme hakkı; yaklaşan olay yoksa ``None``."""
+        with self._lock:
+            pair = self._next_pair(now)
+            return self._allowance(*pair) if pair is not None else None
 
     def defer_next(self, minutes: int = 5) -> BellEvent | None:
-        with self._lock:
-            if not 1 <= minutes <= 120:
-                raise ValueError("Erteleme süresi 1–120 dakika olmalıdır.")
-            event = self.next_event()
-            if event is None:
-                return None
-            deferred_time = event.scheduled_at + timedelta(minutes=minutes)
+        """Sıradaki olayı erteler; yaklaşan olay yoksa ``None`` döner.
+
+        Sınır aşılırsa (olay başına ``DEFER_MAX_COUNT`` kez, toplam
+        ``DEFER_MAX_TOTAL_MINUTES`` dakika, olayın kendi günü) Türkçe
+        gerekçeli ``DeferralRefused`` (bir ``ValueError``) fırlatır.
+        """
+        with self._command_lock:
+            with self._lock:
+                if not 1 <= minutes <= 120:
+                    raise ValueError("Erteleme süresi 1–120 dakika olmalıdır.")
+                pair = self._next_pair()
+                if pair is None:
+                    return None
+                original, event = pair
+                allowance = self._allowance(original, event)
+                if allowance.remaining_count <= 0:
+                    raise DeferralRefused(
+                        f"“{event.label}” zaten {allowance.used_count} kez ertelendi; bir zil en çok "
+                        f"{DEFER_MAX_COUNT} kez ertelenebilir."
+                    )
+                deferred_time = event.scheduled_at + timedelta(minutes=minutes)
+                if deferred_time.date() != original.scheduled_at.date():
+                    raise DeferralRefused(
+                        f"“{event.label}” kendi gününün dışına ertelenemez."
+                    )
+                if allowance.used_minutes + minutes > DEFER_MAX_TOTAL_MINUTES:
+                    raise DeferralRefused(
+                        f"“{event.label}” toplamda en çok {DEFER_MAX_TOTAL_MINUTES} dakika "
+                        f"ertelenebilir; kalan erteleme hakkı "
+                        f"{max(0, DEFER_MAX_TOTAL_MINUTES - allowance.used_minutes)} dakika."
+                    )
+            # Yazım (fsync) zamanlayıcı kilidi dışında.
             self.state.defer(event.event_id, deferred_time)
             return replace(event, scheduled_at=deferred_time)
 
     def mute_until(self, value: datetime | None) -> None:
-        with self._lock:
+        with self._command_lock:
             self.state.set_muted_until(value)
+
+    def is_muted(self, now: datetime | None = None) -> bool:
+        return self.state.is_muted(now or self.clock.now())
+
+    def set_muted_today(self, muted: bool, now: datetime | None = None) -> bool:
+        """Hedef durumlu sessize alma (U10): aynı istek yinelenince durum değişmez.
+
+        ``True``: gün sonuna kadar sessiz; ``False``: sessize alma kalkar.
+        Durum gerçekten değiştiyse True, zaten istenen durumdaysa False döner.
+        """
+        with self._command_lock:
+            current = now or self.clock.now()
+            if self.state.is_muted(current) == bool(muted):
+                return False
+            self.state.set_muted_until(
+                datetime.combine(current.date(), time.max) if muted else None
+            )
+            return True
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    def set_paused(self, paused: bool) -> bool:
+        """Hedef durumlu duraklatma (U10); durum değiştiyse True döner.
+
+        Duraklatma kalıcı değildir (uygulama yeniden başlayınca ziller
+        etkindir); ``tick()`` ``paused`` verilmeden çağrılırsa bu durumu kullanır.
+        """
+        with self._command_lock:
+            changed = self._paused != bool(paused)
+            self._paused = bool(paused)
+            return changed
 
     # --- meşgul penceresi -------------------------------------------------
 
+    def _playback_busy_started(self, now: datetime) -> datetime:
+        """Çalma kilidinin alındığı an, zamanlayıcının kendi saatinde (U5).
+
+        Yönetici "kaç saniyedir meşgul" bilgisini kendi tekdüze saatiyle verir;
+        burada duvar saatine çevrilir. Bilgi yoksa (eski/sahte yönetici ya da
+        kilit ``play()`` dışında tutuluyorsa) eski davranış: görüldüğü an.
+        """
+        getter = getattr(self.playback, "busy_seconds", None)
+        if not callable(getter):
+            return now
+        try:
+            age = getter()
+        except Exception:
+            return now
+        if age is None:
+            return now
+        return now - timedelta(seconds=max(0.0, float(age)))
+
     def _observe_playback_lock(self, now: datetime) -> None:
         if self.playback.busy:
-            if self._busy_since is None:
-                self._busy_since = now
+            started = self._playback_busy_started(now)
+            if self._busy_since is None or started < self._busy_since:
+                self._busy_since = started
         elif self._busy_since is not None:
-            self._note_busy_window(self._busy_since, now)
+            # Tur kilidi başkasının elinde gördü: zamanlayıcının kendi çalması
+            # tur içinde eşzamanlı bittiği için burada görülen her yayın dıştır.
+            self._note_busy_window(self._busy_since, now, external=True)
             self._busy_since = None
 
-    def _note_busy_window(self, started: datetime, finished: datetime) -> None:
+    def _note_busy_window(
+        self, started: datetime, finished: datetime, *, external: bool = True
+    ) -> None:
+        """Kapanan meşgul aralığını kaydeder; öncekine bitişikse birleştirir.
+
+        ``external=False`` zamanlayıcının kendi planlı çalmasıdır. Birleşen
+        pencere, parçalarından biri dış yayınsa dış yayın penceresi sayılır.
+        """
         if finished < started:
             finished = started
         window = self._busy_window
@@ -369,8 +584,10 @@ class BellScheduler:
             and (started - window[1]).total_seconds() <= BUSY_WINDOW_MERGE_SECONDS
         ):
             self._busy_window = (min(window[0], started), max(window[1], finished))
+            self._busy_window_external = self._busy_window_external or external
         else:
             self._busy_window = (started, finished)
+            self._busy_window_external = external
 
     def _lateness_reference(self, scheduled_at: datetime, now: datetime) -> datetime:
         # Açık pencere: kilit hâlâ doluyken vadesi gelen olay "bekletilen"
@@ -382,13 +599,59 @@ class BellScheduler:
             return window[1]
         return scheduled_at
 
+    def _superseded_by_window(
+        self, due: list[BellEvent], now: datetime, config: SchoolConfig
+    ) -> dict[str, BellEvent]:
+        """Pencere kapanınca çalmayacak bekleyen olaylar: kimlik -> yerine çalan olay.
+
+        Kural (U6): meşgul penceresinde bekleyen birden çok olay varsa yalnız
+        EN SON vadesi gelen çalar; aynı saatteki olaylar (tören dizisi) birlikte
+        sayılır. Bekleyenler arasında tören (``EventType.CEREMONY``) varsa en
+        son tören öne geçer: okul törene dizilmiş beklerken İstiklâl Marşı'nın
+        atlanıp yerine sıradan zilin çalması, zilin atlanmasından daha kötüdür.
+
+        Kural yalnız DIŞ yayın (elle yayın, anons zinciri) içeren pencerelere
+        uygulanır. Zamanlayıcının kendi çaldığı uzun planlı sesin (tören marşı,
+        10 Kasım kaydı) ardından bekleyen ziller eskisi gibi sırayla çalar.
+        """
+        if self.playback.busy:
+            return {}
+        if self._busy_since is None and not self._busy_window_external:
+            return {}
+        held: list[BellEvent] = []
+        for event in due:
+            if self.state.contains(event.event_id):
+                continue
+            reference = self._lateness_reference(event.scheduled_at, now)
+            if reference == event.scheduled_at:
+                continue
+            if (now - event.scheduled_at).total_seconds() > BUSY_WINDOW_MAX_SECONDS:
+                continue
+            grace_seconds = config.grace_seconds_by_type.get(
+                event.event_type.value, config.grace_seconds
+            )
+            if (now - reference).total_seconds() > grace_seconds:
+                continue
+            held.append(event)
+        if len(held) < 2:
+            return {}
+        ceremonies = [event for event in held if event.event_type is EventType.CEREMONY]
+        winner = max(ceremonies or held, key=lambda item: (item.scheduled_at, -item.sequence))
+        return {
+            event.event_id: winner
+            for event in held
+            if event.scheduled_at != winner.scheduled_at
+        }
+
     # --- ana döngü --------------------------------------------------------
 
-    def tick(self, *, paused: bool = False) -> list[SchedulerNotice]:
+    def tick(self, *, paused: bool | None = None) -> list[SchedulerNotice]:
         with self._tick_lock:
             with self._lock:
                 config = self.config
                 engine = self.engine
+            if paused is None:
+                paused = self._paused
             now = self.clock.now()
             monotonic_now = self.clock.monotonic()
             notices: list[SchedulerNotice] = []
@@ -456,12 +719,17 @@ class BellScheduler:
                         )
                     )
                 due = []
+            muted = self.state.is_muted(now)
+            superseded = (
+                {} if paused or muted else self._superseded_by_window(due, now, config)
+            )
             for event in due:
                 if self.state.contains(event.event_id):
                     # Aynı tur içinde özdeş kimlikli ikinci olay (aynı saat/tür/
                     # ses/oturum/sıra) ikinci kez çalmaz.
                     continue
-                late_by = (now - self._lateness_reference(event.scheduled_at, now)).total_seconds()
+                reference = self._lateness_reference(event.scheduled_at, now)
+                late_by = (now - reference).total_seconds()
                 if paused:
                     # Duraklatma sessize almayla aynı sözleşmededir: vadesi gelen
                     # olay gerekçesiyle tamamlandı sayılır; sürdürünce eski
@@ -475,12 +743,26 @@ class BellScheduler:
                         )
                     )
                     continue
-                if self.state.is_muted(now):
+                if muted:
                     self.state.mark(event.event_id, event.scheduled_at)
                     notices.append(
                         SchedulerNotice(
                             "uyarı",
                             f"Sessize alma nedeniyle zil çalınmadı: {event.label}",
+                            event,
+                        )
+                    )
+                    continue
+                waited_seconds = (now - event.scheduled_at).total_seconds()
+                if reference != event.scheduled_at and waited_seconds > BUSY_WINDOW_MAX_SECONDS:
+                    # Meşgul penceresinin üst sınırı (U6): ardışık yayınlar zili
+                    # süresiz bekletemez; çok eskiyen zil geç çalınmaz.
+                    self.state.mark(event.event_id, event.scheduled_at)
+                    notices.append(
+                        SchedulerNotice(
+                            "uyarı",
+                            "Yayın sürdüğü için çalınmadı "
+                            f"({int(waited_seconds // 60)} dk bekledi): {event.label}",
                             event,
                         )
                     )
@@ -499,6 +781,19 @@ class BellScheduler:
                         )
                     )
                     continue
+                winner = superseded.get(event.event_id)
+                if winner is not None:
+                    # Pencere kapandı: bekleyen ziller topluca çalmaz (U6).
+                    self.state.mark(event.event_id, event.scheduled_at)
+                    notices.append(
+                        SchedulerNotice(
+                            "uyarı",
+                            "Yayın sürdüğü için çalınmadı; bekleyen ziller topluca "
+                            f"çalınmaz, yalnız “{winner.label}” çalınır: {event.label}",
+                            event,
+                        )
+                    )
+                    continue
                 path_text = config.sounds.get(event.sound_id, "")
                 path = self.base_dir / path_text
                 # Teneffüs müziği gibi düşük öncelikli yayınlar, zil ses cihazı
@@ -509,6 +804,8 @@ class BellScheduler:
                     path,
                     config.device_for(event.event_type),
                     config.bell_volume,
+                    label=event.label,
+                    source="zamanli",
                 )
                 if result.busy:
                     # Kilit doluyken olay tamamlanmış sayılmaz; tolerans süresi
@@ -516,8 +813,14 @@ class BellScheduler:
                     # result KONMAZ: kaçırılan/sessize alınan uyarılarla aynı
                     # sözleşme — aksi halde pilot günlüğü bu turu başarısız bir
                     # çalma sayıp aynı zili çift kayıt olarak raporlar.
-                    if self._busy_since is None:
-                        self._busy_since = started
+                    # Tur kilidi boş görmüş, ama play() anında başka bir yayın
+                    # araya girmiş olabilir (D3 yarışı). Olay bu noktada vadesi
+                    # gelmiş ve tolerans içindeydi; penceresi en geç kendi
+                    # saatinde başlamış sayılır ki yayın bitince "kaçırıldı"
+                    # diye düşmesin.
+                    window_start = min(started, event.scheduled_at)
+                    if self._busy_since is None or window_start < self._busy_since:
+                        self._busy_since = window_start
                     if event.event_id not in self._busy_notified:
                         if len(self._busy_notified) > 512:
                             self._busy_notified.clear()
@@ -531,7 +834,7 @@ class BellScheduler:
                             )
                         )
                     continue
-                self._note_busy_window(started, self.clock.now())
+                self._note_busy_window(started, self.clock.now(), external=False)
                 self.state.mark(event.event_id, event.scheduled_at)
                 level = "bilgi" if result.success and not result.used_fallback else "kritik"
                 notice = SchedulerNotice(level, result.message, event, result)

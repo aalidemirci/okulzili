@@ -20,7 +20,7 @@ from . import __version__, autostart
 from .alerts import READY_TEXT, AlertLedger
 from .auth import AuthRepository, LoginThrottle, ROLE_LABELS, is_action_allowed
 from .academic_defaults import academic_calendar_template
-from .audio import PlatformAudioBackend, PlaybackManager
+from .audio import MAX_MUSIC_DURATION_SECONDS, PlatformAudioBackend, PlaybackManager
 from .backup import BackupError, export_bundle, import_bundle
 from .branding import apply_process_identity, apply_window_icon, load_brand_image
 from .calendar_engine import CalendarEngine
@@ -128,6 +128,48 @@ from .dialogs import (
 
 # Ön kontrol arka planda bu aralıkla yenilenir (7.5).
 PREFLIGHT_REFRESH_MS = 5 * 60 * 1000
+
+# İşçi iş parçacıklarının arayüze bıraktığı çağrılar bu aralıkla boşaltılır (9.7).
+UI_CALL_POLL_MS = 50
+
+
+class UiCallQueue:
+    """İşçi iş parçacıklarından arayüz iş parçacığına çağrı aktarır (U9).
+
+    Tk, ana döngü dönmezken (açılıştaki giriş penceresi ``wait_window`` ile
+    beklenirken) başka iş parçacığından yapılan ``root.after`` çağrısına
+    ``RuntimeError('main thread is not in main loop')`` verir; çağrı kaybolur.
+    İşçiler bu yüzden Tk'ye hiç dokunmaz: ``post`` çağrıyı iş parçacığı
+    güvenli kuyruğa koyar ve asla istisna fırlatmaz; arayüz iş parçacığı
+    ``drain`` ile kuyruğu kendi döngüsünden boşaltır. Tk'den bağımsızdır.
+    """
+
+    def __init__(self) -> None:
+        self._calls: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+
+    def post(self, callback: Callable[[], None]) -> None:
+        self._calls.put(callback)
+
+    def pending(self) -> int:
+        return self._calls.qsize()
+
+    def drain(self, dispatch: Callable[[Callable[[], None]], object]) -> int:
+        """Bekleyen çağrıları sırayla ``dispatch``'e verir; verilen sayıyı döndürür.
+
+        ``dispatch`` hatası (ör. pencere kapanırken ``TclError``) yalnız o
+        çağrıyı düşürür; kalanlar yine aktarılır.
+        """
+        count = 0
+        while True:
+            try:
+                callback = self._calls.get_nowait()
+            except queue.Empty:
+                return count
+            try:
+                dispatch(callback)
+                count += 1
+            except Exception:
+                continue
 
 DEVELOPER_NAME = "Ahmet Ali DEMİRCİ"
 DEVELOPER_EMAIL = "aalidemirci@gmail.com"
@@ -238,6 +280,7 @@ class OkulZiliApp:
         self.recess_music = RecessMusicManager(self.data_dir / "onbellek" / "teneffus-muzigi")
         self.engine = CalendarEngine(self.config)
         self.notice_queue: queue.Queue[SchedulerNotice] = queue.Queue(maxsize=500)
+        self._ui_calls = UiCallQueue()
         self._dropped_notice_count = 0
         self.alerts = AlertLedger()
         self._last_alerts: list[CheckResult] = []
@@ -268,7 +311,6 @@ class OkulZiliApp:
             notify=self._enqueue_notice,
             before_play=self._stop_recess_music_silently,
         )
-        self.scheduler_running = True
         self._has_critical_alert = False
         self._shutdown_event = threading.Event()
         self._scheduler_wake_event = threading.Event()
@@ -291,13 +333,13 @@ class OkulZiliApp:
         self.root.report_callback_exception = self._report_ui_exception
         self._apply_permissions()
         self.tray = TrayController(
-            on_show=lambda: self.root.after(0, self._show_window),
-            on_lesson_bell=lambda: self.root.after(0, lambda: self._manual_play("ogretmen")),
-            on_stop_audio=lambda: self.root.after(0, self._stop_audio),
-            on_defer=lambda: self.root.after(0, self._defer_next),
-            on_toggle_scheduler=lambda: self.root.after(0, self._toggle_scheduler),
-            on_toggle_mute=lambda: self.root.after(0, self._toggle_mute_today),
-            on_exit=lambda: self.root.after(0, self._request_exit),
+            on_show=lambda: self._post_to_ui(self._show_window),
+            on_lesson_bell=lambda: self._post_to_ui(lambda: self._manual_play("ogretmen")),
+            on_stop_audio=lambda: self._post_to_ui(self._stop_audio),
+            on_defer=lambda: self._post_to_ui(self._defer_next),
+            on_toggle_scheduler=lambda: self._post_to_ui(self._toggle_scheduler),
+            on_toggle_mute=lambda: self._post_to_ui(self._toggle_mute_today),
+            on_exit=lambda: self._post_to_ui(self._request_exit),
         )
         tray_started = self.tray.start()
         log_event(self.logger, "sistem_tepsisi", etkin=tray_started)
@@ -306,10 +348,42 @@ class OkulZiliApp:
         self._start_update_check_worker()
         self._prewarm_volume_cache()
         self._refresh_all()
+        self.root.after(UI_CALL_POLL_MS, self._drain_ui_calls)
         self.root.after(100, self._drain_notices)
         self.root.after(350, self._open_first_run_sound_test)
         self._preflight_after_id = self.root.after(PREFLIGHT_REFRESH_MS, self._refresh_preflight_in_background)
         log_event(self.logger, "uygulama_acildi", surum=__version__)
+
+    @property
+    def scheduler_running(self) -> bool:
+        """Ziller etkin mi; duraklatma durumunun tek kaynağı zamanlayıcıdır."""
+        return not self.scheduler.paused
+
+    @scheduler_running.setter
+    def scheduler_running(self, value: bool) -> None:
+        self.scheduler.set_paused(not value)
+
+    def _post_to_ui(self, callback: Callable[[], None]) -> None:
+        """Bir çağrıyı arayüz iş parçacığına bırakır; her iş parçacığından güvenlidir (9.7).
+
+        İşçi, tepsi ve denetim iş parçacıkları ``root.after`` yerine bunu
+        kullanır: Tk'ye dokunmaz, istisna fırlatmaz; ana döngü henüz dönmüyor
+        olsa da çağrı kaybolmaz, ``_drain_ui_calls`` sıradaki turda çalıştırır.
+        """
+        self._ui_calls.post(callback)
+
+    def _drain_ui_calls(self) -> None:
+        # Çağrılar burada doğrudan çalıştırılmaz, arayüz iş parçacığından
+        # after(0) ile sıraya konur: içlerinden biri kipli pencere açsa da
+        # pompa durmaz, hataları Tk'nin olağan hata bildirimine düşer.
+        try:
+            self._ui_calls.drain(lambda callback: self.root.after(0, callback))
+        finally:
+            try:
+                self.root.after(UI_CALL_POLL_MS, self._drain_ui_calls)
+            except tk.TclError:
+                # Pencere kapatılırken bekleyen çağrı: pompa uygulamayla biter.
+                pass
 
     def _build_ui(self) -> None:
         ctk.set_default_color_theme("blue")
@@ -1140,8 +1214,15 @@ class OkulZiliApp:
         if not filename:
             return
         destination = self.data_dir / "sesler" / f"{sound_id}.wav"
+        # Teneffüs müziği yuvalarında süre sınırı zil/tören sınırından geniştir.
+        definition = SOUND_BY_ID.get(sound_id)
+        is_music = definition is not None and definition.category == "Teneffüs Müziği"
         try:
-            import_audio_file(Path(filename), destination)
+            import_audio_file(
+                Path(filename),
+                destination,
+                max_duration_seconds=MAX_MUSIC_DURATION_SECONDS if is_music else None,
+            )
         except (OSError, ValueError) as exc:
             messagebox.showerror("Ses dosyası kullanılamadı", str(exc), parent=self.root)
             return
@@ -1200,9 +1281,9 @@ class OkulZiliApp:
                 download_official_sound(sound_id, destination)
             except (OSError, ValueError) as exc:
                 log_event(self.logger, "meb_sesi_indirilemedi", level="kritik", ses=sound_id, hata=str(exc))
-                self.root.after(0, lambda error=str(exc): messagebox.showerror("İndirme başarısız", error, parent=self.root))
+                self._post_to_ui(lambda error=str(exc): messagebox.showerror("İndirme başarısız", error, parent=self.root))
                 return
-            self.root.after(0, lambda: self._official_download_complete(sound_id, destination))
+            self._post_to_ui(lambda: self._official_download_complete(sound_id, destination))
         threading.Thread(target=worker, name=f"meb-ses-{sound_id}", daemon=True).start()
 
     def _official_download_complete(self, sound_id: str, destination: Path) -> None:
@@ -1249,14 +1330,38 @@ class OkulZiliApp:
         ):
             self._manual_sequence(("on_kasim_butun",), "10 Kasım tören provası")
 
+    def _refuse_unknown_sound(self, sound_id: str) -> bool:
+        """Tanımsız ses kimliğini reddeder; reddedildiyse True döner (U3).
+
+        Kimlik ``config.sounds`` içinde yoksa yol veri klasörünün kendisine
+        çözülür ve okulda yedek bip öterdi; bunun yerine hiçbir şey çalınmaz,
+        uyarı kaydı düşülür.
+        """
+        if str(self.config.sounds.get(sound_id, "")).strip():
+            return False
+        log_event(self.logger, "bilinmeyen_ses_reddedildi", level="uyarı", ses=str(sound_id))
+        self._enqueue_notice(
+            SchedulerNotice("uyarı", f"Tanımsız ses kimliği çalınmadı: {sound_id}")
+        )
+        return True
+
     def _manual_sequence(self, sound_ids: tuple[str, ...], label: str) -> None:
         if not self._require_permission("gunluk_eylem"):
+            return
+        # Dizi başlamadan tümü denetlenir; yarım tören akışı çalınmaz.
+        if any([self._refuse_unknown_sound(sound_id) for sound_id in sound_ids]):
             return
         self._stop_recess_music_silently()
         def worker() -> None:
             for sound_id in sound_ids:
                 path = self.data_dir / self.config.sounds.get(sound_id, "")
-                result = self.playback.play(path, self.config.selected_device, self.config.bell_volume)
+                result = self.playback.play(
+                    path,
+                    self.config.selected_device,
+                    self.config.bell_volume,
+                    label=label,
+                    source="elle",
+                )
                 self._enqueue_notice(SchedulerNotice("bilgi" if result.success and not result.used_fallback else "kritik", f"{label}: {result.message}", result=result))
                 if not result.success or result.stopped:
                     break
@@ -2004,10 +2109,7 @@ class OkulZiliApp:
                     )
                 self._refresh_preflight()
 
-            try:
-                self.root.after(0, finish)
-            except (tk.TclError, RuntimeError):
-                pass
+            self._post_to_ui(finish)
 
         threading.Thread(target=worker, name="otomatik-baslatma", daemon=True).start()
 
@@ -2018,7 +2120,7 @@ class OkulZiliApp:
         """Beş dakikada bir ön kontrolü işçi iş parçacığında yeniler (7.5).
 
         Linux'ta cihaz denetimi alt süreç çalıştırdığından hesaplama arayüz
-        iş parçacığında yapılmaz; sonuç after() ile panele taşınır. Böylece
+        iş parçacığında yapılmaz; sonuç _post_to_ui ile panele taşınır. Böylece
         USB ses kartı çekildiğinde panel dakikalar içinde kritik uyarıya geçer.
         """
         try:
@@ -2034,10 +2136,7 @@ class OkulZiliApp:
                     finally:
                         self._preflight_refresh_running = False
                     if results is not None:
-                        try:
-                            self.root.after(0, lambda: self._render_preflight(results))
-                        except (tk.TclError, RuntimeError):
-                            pass
+                        self._post_to_ui(lambda: self._render_preflight(results))
 
                 threading.Thread(target=worker, name="on-kontrol", daemon=True).start()
         finally:
@@ -2358,15 +2457,21 @@ class OkulZiliApp:
     def _manual_play(self, sound_id: str) -> None:
         if not self._require_permission("gunluk_eylem"):
             return
+        if self._refuse_unknown_sound(sound_id):
+            return
         self._stop_recess_music_silently()
         path = self.data_dir / self.config.sounds.get(sound_id, "")
+        definition = SOUND_BY_ID.get(sound_id)
+        play_label = definition.label if definition is not None else sound_id
         device = (
             self.config.announcement_device or self.config.selected_device
             if sound_id == "anons"
             else self.config.selected_device
         )
         def worker() -> None:
-            result = self.playback.play(path, device, self.config.bell_volume)
+            result = self.playback.play(
+                path, device, self.config.bell_volume, label=play_label, source="elle"
+            )
             if result.busy:
                 # Zamanlayıcıyla aynı sözleşme: çift çalma engeli kritik arıza
                 # değil uyarıdır ve çalma sonucu taşımaz.
@@ -2379,10 +2484,18 @@ class OkulZiliApp:
     def _stop_audio(self) -> None:
         if not self._require_permission("gunluk_eylem"):
             return
-        stopped_bell = self.playback.stop()
+        outcome = self.playback.stop_with_info()
+        stopped_bell = outcome.stopped
         stopped_music = self.recess_music.stop()
         if stopped_bell or stopped_music:
-            log_event(self.logger, "ses_durduruldu", kaynak="kullanici")
+            interrupted = outcome.playback
+            log_event(
+                self.logger,
+                "ses_durduruldu",
+                kaynak="kullanici",
+                kesilen=(interrupted.label if interrupted else None),
+                kesilen_kaynak=(interrupted.source if interrupted else None),
+            )
             self._enqueue_notice(SchedulerNotice("bilgi", "Çalan ses kullanıcı tarafından durduruldu."))
         else:
             self._enqueue_notice(SchedulerNotice("bilgi", "Şu anda çalan bir ses yok."))
@@ -2401,21 +2514,38 @@ class OkulZiliApp:
     def _toggle_scheduler(self) -> None:
         if not self._require_permission("gunluk_eylem"):
             return
-        self.scheduler_running = not self.scheduler_running
+        # Düğme, basıldığı anda GÖRÜNEN durumun tersini ister; istek hedef
+        # durumla iletilir, böylece aynı niyetle gelen ikinci istek ilkini
+        # geri almaz (U10).
+        self._set_scheduler_paused(self.scheduler_running)
+
+    def _set_scheduler_paused(self, paused: bool) -> bool:
+        """Zilleri hedef duruma getirir; durum değiştiyse True döner (yinelenebilir)."""
+        if not self._require_permission("gunluk_eylem"):
+            return False
+        changed = self.scheduler.set_paused(paused)
         self._scheduler_wake_event.set()
         self.run_button.configure(text="Zilleri duraklat" if self.scheduler_running else "Zilleri sürdür")
-        log_event(self.logger, "zamanlayici_durumu", etkin=self.scheduler_running)
+        if changed:
+            log_event(self.logger, "zamanlayici_durumu", etkin=self.scheduler_running)
         self.tray.update_status(
             "Okul Zili — Ziller duraklatıldı" if not self.scheduler_running else "Okul Zili — Ziller etkin",
             critical=self.alerts.has_critical,
             paused=not self.scheduler_running,
             muted=self.scheduler.state.is_muted(datetime.now()),
         )
+        return changed
 
     def _defer_next(self) -> None:
         if not self._require_permission("gunluk_eylem"):
             return
-        event = self.scheduler.defer_next(5)
+        try:
+            event = self.scheduler.defer_next(5)
+        except ValueError as exc:
+            # Erteleme sınırı (kez / toplam dakika / gün sonu) aşıldı.
+            log_event(self.logger, "zil_erteleme_reddedildi", level="uyarı", gerekce=str(exc))
+            messagebox.showwarning("Erteleme yapılamadı", str(exc), parent=self.root)
+            return
         if event is None:
             messagebox.showinfo("Erteleme", "Ertelenecek yaklaşan zil bulunamadı.", parent=self.root)
             return
@@ -2435,15 +2565,18 @@ class OkulZiliApp:
     def _toggle_mute_today(self) -> None:
         if not self._require_permission("gunluk_eylem"):
             return
-        now = datetime.now()
-        if self.scheduler.state.is_muted(now):
-            self.scheduler.mute_until(None)
-            enabled = False
-        else:
-            self.scheduler.mute_until(datetime.combine(now.date(), time.max))
-            enabled = True
-        log_event(self.logger, "gunluk_sessize_alma", etkin=enabled)
+        # Görünen durumun tersi hedef olarak istenir (U10).
+        self._set_muted_today(not self.scheduler.state.is_muted(datetime.now()))
+
+    def _set_muted_today(self, muted: bool) -> bool:
+        """Bugünkü sessize almayı hedef duruma getirir; değiştiyse True döner (yinelenebilir)."""
+        if not self._require_permission("gunluk_eylem"):
+            return False
+        changed = self.scheduler.set_muted_today(muted, datetime.now())
+        if changed:
+            log_event(self.logger, "gunluk_sessize_alma", etkin=muted)
         self._refresh_dashboard()
+        return changed
 
     def _start_scheduler_worker(self) -> None:
         if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
@@ -2483,7 +2616,7 @@ class OkulZiliApp:
                     # Duraklatılmışken de tur döner: vadesi gelen olaylar
                     # "duraklatma nedeniyle çalınmadı" olarak işaretlenir,
                     # saat/uyku denetimi sürer (6.5).
-                    self.scheduler.tick(paused=not self.scheduler_running)
+                    self.scheduler.tick()
                     if self._scheduler_failure_count:
                         log_event(
                             self.logger,
@@ -2614,7 +2747,7 @@ class OkulZiliApp:
         threading.Thread(target=lambda: self._run_update_check(manual=True), name="guncelleme-elle", daemon=True).start()
 
     def _run_update_check(self, manual: bool) -> None:
-        """İşçi iş parçacığında çalışır; sonuç arayüze after() ile taşınır."""
+        """İşçi iş parçacığında çalışır; sonuç arayüze _post_to_ui ile taşınır."""
         release: ReleaseInfo | None = None
         error: str | None = None
         try:
@@ -2623,10 +2756,7 @@ class OkulZiliApp:
             error = str(exc)
         except Exception as exc:  # Denetim hiçbir durumda zil motorunu etkilememeli.
             error = f"Beklenmeyen hata: {exc}"
-        try:
-            self.root.after(0, lambda: self._apply_update_result(release, error, manual))
-        except (tk.TclError, RuntimeError):
-            self._update_check_running = False
+        self._post_to_ui(lambda: self._apply_update_result(release, error, manual))
 
     def _apply_update_result(self, release: ReleaseInfo | None, error: str | None, manual: bool) -> None:
         previous = self._update_state.newer_than(__version__)
@@ -2825,6 +2955,22 @@ class OkulZiliApp:
                 ses_yuzde=self.config.recess_music_volume,
                 bitis=stop_at.isoformat(timespec="seconds"),
             )
+            return
+        # Başlatılamadı: dosya kaynaklı gerekçe sessizce yutulmaz, günlüğe ve
+        # uyarı paneline düşer (ör. güncelleme sonrası sınırı aşan müzik dosyası).
+        reason = str(getattr(self.recess_music, "last_error", "") or "")
+        if not reason:
+            return
+        log_event(
+            self.logger,
+            "teneffus_muzigi_baslatilamadi",
+            parca=self.config.recess_music_track,
+            neden=reason,
+        )
+        message = f"Teneffüs müziği başlatılamadı: {reason}"
+        if self.alerts.add("uyarı", message):
+            self.tray.notify(message, "Teneffüs müziği")
+        self._render_critical_banner()
 
     def _export_logs(self) -> None:
         destination = filedialog.asksaveasfilename(
