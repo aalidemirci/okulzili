@@ -681,11 +681,27 @@ class AppWiringTests(unittest.TestCase):
 
     def test_panel_runs_through_the_service_layer_with_the_app_notice_sink(self) -> None:
         init = ast.unparse(_method(self.tree, "OkulZiliApp", "__init__"))
-        self.assertIn(
-            "PanelController(self.service, self.data_dir, self.logger, notify=self._enqueue_notice, "
-            "password_context=lambda: (self.config.school_name,))",
-            init,
+        # ``ast.unparse`` lambda'yı Python sürümüne göre farklı yazar (3.10:
+        # ``lambda : …``); bu yüzden çağrı metni değil bağımsız değişkenler sınanır.
+        calls = [
+            node
+            for node in ast.walk(_method(self.tree, "OkulZiliApp", "__init__"))
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "PanelController"
+        ]
+        self.assertEqual(len(calls), 1, init)
+        call = calls[0]
+        self.assertEqual(
+            [ast.unparse(argument) for argument in call.args],
+            ["self.service", "self.data_dir", "self.logger"],
         )
+        keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+        self.assertEqual(set(keywords), {"notify", "password_context"})
+        self.assertEqual(ast.unparse(keywords["notify"]), "self._enqueue_notice")
+        context = keywords["password_context"]
+        self.assertIsInstance(context, ast.Lambda)
+        self.assertEqual(ast.unparse(context.body), "(self.config.school_name,)")
 
     def test_ui_modules_do_not_touch_the_server_module(self) -> None:
         dialogs = (ROOT / "src" / "okul_zili" / "dialogs.py").read_text(encoding="utf-8")
