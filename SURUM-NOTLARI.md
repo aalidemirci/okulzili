@@ -14,6 +14,18 @@
 - **Açılış:** giriş penceresi beklenirken arka plan işlerinin arayüze bıraktığı işler kaybolmaz. Teneffüs müziği başlatılamazsa artık uyarı verilir. Yinelenen aynı uyarı panelde tek satırda sayaçla toplanır.
 - **Çevrimdışı denetimi:** test artık alt paketleri ve sunucu modüllerini de tarar; `.deb` üreticisi alt paketleri pakete alır.
 
+### Yayımlanmamış — Hizmet katmanı ve yerel panel (Faz 10)
+
+Sürüm numarası henüz yükseltilmedi. Yerel ağa açma (Faz 11) ve metinden sese anons (Faz 12) bu çalışmada yoktur.
+
+- **Yerel panel (varsayılan kapalı):** zil bilgisayarının kendi tarayıcısından (`http://127.0.0.1:8765`) zil çalma, kayıtlı anons, sesi durdurma, "Bugün zil çalma" ve sonraki zili 5 dk erteleme. **Bu sürümde yalnız zil bilgisayarının kendisinden açılır**; okul ağındaki başka cihazlar erişemez. Yönetici **Yönetim → Yerel panel** bölümünden açar; kapalıyken uygulama hiçbir bağlantı kabul etmez. Panel açıkken üst çubukta **Yerel panel AÇIK** rozeti ve Sistem kontrolü'nde "Yerel panel" satırı görünür.
+- **Ayrı panel parolası:** panel yerel PIN'i kabul etmez; en az 10 karakterlik, yalnız rakam olmayan, kolay tahmin edilmeyen (okul adı, yaygın sözcük ve `p@ssw0rd` gibi yazımı, klavye/sayı dizisi içermeyen) ayrı bir parola ister ("Öner" düğmesiyle üretilebilir). Hatalı denemelerde bekleme süresi 5 dakikaya kadar uzar; art arda sekizinci hatada ve 24 saatte yirminci hatada pencerede kritik uyarı çıkar (yirminciden sonra her hatalı deneme girişleri 5 dakika kilitler), yönetici beklemeyi "Giriş kilidini sıfırla" ile kaldırabilir. Parola değiştirilirken doğrulanmakta olan giriş oturum alamaz. Yerel PIN girişinin sayacı bundan etkilenmez.
+- **Tören ve tatbikat sesleri korunur:** İstiklâl Marşı, saygı duruşu, sınav anonsları, tatbikat ve AFAD ikaz sesleri panelden çalınamaz; tören/ikaz yayını panelden durdurulamaz; "Zilleri duraklat" panelde yoktur.
+- **Elle çalmada kayıt:** pencereden, tepsiden ya da panelden yapılan her çalma, durdurma, susturma, duraklatma ve erteleme artık olay günlüğüne kimin (profil/panel) yaptığıyla birlikte yazılır; olay günlüğü sayfası bu kayıtları ve panel giriş/çıkışlarını Türkçe ve ayrıntılı gösterir (kim, hangi adresten, ne, hangi sonuçla).
+- **Yedek:** panel ayarı ve parolası `.okulzili` yedeğine girmez; panel ayarı içeren hazırlanmış bir yedek geri yüklenmez.
+- **Ağ kullanımı beyanı:** MIMARI.md'de giden (MEB ses indirme, SNTP, sürüm denetimi) ve gelen (yerel panel) bağlantılar tek "Ağ kullanımı" bölümünde tanımlandı.
+- **Paketleme:** yeni `--panel-kontrol` öz-testi Windows derleme zincirinde paketli exe üzerinde koşar.
+
 ## 0.9.1 — Yeni sınav anonsu sesi ve görev çubuğu simgesi
 
 - Sınav anonslarının konuşması yenilendi: hazırlık, başladı ve süre bitti anonsları artık ElevenLabs'in doğal Türkçe sesiyle ("Ayça"); çan melodisi ve metinler değişmedi. **Ses: ElevenLabs (elevenlabs.io)** — ücretsiz planla üretildi, ticari olmayan kullanım (SES-KAYNAKLARI.md, NOTICE, Hakkında sayfası). Ham kayıtlar `src/zilsesleri/sinav-anonslari/` altında; paketteki dosyalar `tools/build_exam_announcements.py --konusma-dizini` ile bunlardan yeniden üretilir.

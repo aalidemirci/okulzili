@@ -38,11 +38,20 @@ from .defaults import (
 from .domain import AcademicCalendar, DateRange, DateRule, DaySchedule, EventSpec, EventType, ExceptionKind, SchoolConfig, SessionSchedule, sort_specs
 from .event_log import configure_logging, log_event
 from .instance import SingleInstanceLock
+from .panel_control import (
+    ALARM_GLOBAL,
+    ALARM_SUSTAINED,
+    CLIENT_ALARM_MESSAGE,
+    GLOBAL_ALARM_MESSAGE,
+    SUSTAINED_ALARM_MESSAGE,
+    PanelController,
+)
 from .paths import user_data_dir
 from .pilot_log import analyze_files, format_report
-from .preflight import CheckResult, PreflightService
+from .preflight import CheckResult, PreflightService, panel_check
 from .recess_music import RecessMusicManager
 from .scheduler import BellScheduler, RunState, SchedulerNotice
+from .services import LOCAL_ORIGIN, Actor, BellService
 from .sound_assets import ensure_generated_sounds, restore_bundled_sound, restore_generated_sound
 from .time_check import check_time
 from .update_check import DOWNLOAD_PAGE, ReleaseInfo, UpdateCheckError, UpdateState, fetch_latest
@@ -112,6 +121,7 @@ from .dialogs import (
     InitialSetupDialog,
     LessonTimesDialog,
     LoginDialog,
+    PanelSettingsDialog,
     PinDialog,
     ProfileManager,
     RuleEditor,
@@ -216,7 +226,148 @@ LOG_EVENT_LABELS = {
     "arayuz_hatasi": "Arayüz hatası",
     "otomatik_baslatma_onarimi": "Otomatik başlatma onarımı",
     "guncelleme_denetimi": "Güncelleme denetimi",
+    "eylem": "Eylem kaydı",
+    "panel_ayari": "Yerel panel ayarı",
+    "panel_parolasi_degisti": "Panel parolası değişti",
+    "panel_baslatildi": "Yerel panel başlatıldı",
+    "panel_durduruldu": "Yerel panel durduruldu",
+    "panel_baslatilamadi": "Yerel panel başlatılamadı",
+    "panel_giris": "Panel girişi",
+    "panel_cikis": "Panel çıkışı",
+    "panel_giris_kilidi": "Panel giriş kilidi",
+    "panel_giris_uyarisi": "Panelde art arda hatalı giriş",
+    "panel_giris_kilidi_sifirlandi": "Panel giriş kilidi sıfırlandı",
+    "panel_istek_reddi": "Panel isteği reddedildi",
+    "panel_baglanti_reddi": "Panel bağlantısı reddedildi",
+    "panel_ses_reddi": "Panelden çalınamayan ses istendi",
+    "panel_isleyici_hatasi": "Panel işleyici hatası",
+    "panel_durum_hatasi": "Panel durum hatası",
+    "panel_eylem_hatasi": "Panel eylem hatası",
+    "panel_gunluk_bastirildi": "Panel günlük kayıtları seyreltildi",
+    "panel_baslatma_hatasi": "Yerel panel başlatma hatası",
+    "panel_durdurma_hatasi": "Yerel panel durdurma hatası",
+    "eylem_hatasi": "Eylem hatası",
+    "bilinmeyen_ses_reddedildi": "Tanımsız ses reddedildi",
+    "zil_ertelendi": "Zil ertelendi",
+    "zil_erteleme_reddedildi": "Zil erteleme reddedildi",
+    "zil_programi_sifirlandi": "Zil programı sıfırlandı",
+    "zamanlayici_hatasi": "Zamanlayıcı hatası",
+    "zamanlayici_toparlandi": "Zamanlayıcı toparlandı",
+    "teneffus_muzigi_basladi": "Teneffüs müziği başladı",
+    "teneffus_muzigi_baslatilamadi": "Teneffüs müziği başlatılamadı",
+    "kritik_uyarilar_onaylandi": "Kritik uyarılar onaylandı",
+    "bildirim_kuyrugu_doldu": "Bildirim kuyruğu doldu",
 }
+
+# Denetim izi (``eylem`` kaydı) ve panel kayıtlarındaki kısa kodların ekrandaki
+# Türkçe karşılıkları. Kayıt dosyası kodları korur; ekranda bunlar gösterilir.
+LOG_ACTION_LABELS = {
+    "zil_cal": "Zil çal",
+    "dizi_cal": "Ses dizisi çal",
+    "ses_durdur": "Sesi durdur",
+    "bugun_sustur": "Bugün zil çalma",
+    "duraklat": "Zilleri duraklat/sürdür",
+    "ertele": "Sonraki zili ertele",
+}
+LOG_RESULT_LABELS = {
+    "tamam": "tamam",
+    "yetki_yok": "yetki yok",
+    "mesgul": "meşgul",
+    "reddedildi": "reddedildi",
+    "onay_gerekli": "onay gerekli",
+    "bilinmeyen_ses": "tanımsız ses",
+    "gecersiz": "geçersiz istek",
+    "calan_yok": "çalan ses yok",
+    "olay_yok": "yaklaşan zil yok",
+    "hata": "hata",
+    "hatali": "parola hatalı",
+    "bekle": "bekleme süresinde (parola denenmedi)",
+    "kilitli": "giriş kilitli (parola denenmedi)",
+    "degisti": "parola/ayar değişti, oturum açılmadı",
+}
+LOG_ROLE_LABELS = {"yonetici": "yönetici", "nobetci": "nöbetçi", "goruntuleme": "görüntüleme"}
+LOG_REASON_LABELS = {
+    "adres": "izinsiz adres",
+    "sinir": "bağlantı sınırı",
+    "host": "geçersiz Host başlığı",
+    "yontem": "desteklenmeyen yöntem",
+    "yol": "bilinmeyen adres",
+    "kaynak": "başka kaynaktan istek",
+    "belirtec": "geçersiz belirteç",
+    "icerik_turu": "geçersiz içerik türü",
+    "kapali": "panel kapalı",
+    "satir": "bozuk istek satırı",
+    "baslik": "bozuk başlık",
+    "baslik_sayisi": "çok fazla başlık",
+    "baslik_boyutu": "başlıklar çok büyük",
+    "govde": "bozuk gövde",
+    "govde_boyutu": "gövde çok büyük",
+    "uzunluk": "geçersiz uzunluk",
+    "uzunluk_yok": "uzunluk belirtilmemiş",
+    "aktarim_kodlamasi": "desteklenmeyen aktarım kodlaması",
+    "hedef": "geçersiz hedef",
+    "kapi": "geçersiz kapı",
+    "kapi_kullanimda": "kapı kullanımda",
+    "dosya": "panel dosyaları okunamadı",
+    "soket": "soket hatası",
+    "is_parcacigi": "iş parçacığı başlatılamadı",
+    "bilinmiyor": "bilinmeyen neden",
+}
+
+
+def _log_text(table: dict[str, str], value: object) -> str:
+    text = str(value)
+    return table.get(text, text.replace("_", " "))
+
+
+def _sound_label(value: object) -> str:
+    sound = SOUND_BY_ID.get(str(value))
+    return sound.label if sound is not None else ""
+
+
+def _audit_detail(item: dict[str, object]) -> str:
+    """``eylem`` kaydı: kim (rol, nereden) — ne — hangi ses — sonuç."""
+    who = str(item.get("aktor") or "bilinmiyor")
+    origin = [
+        _log_text(LOG_ROLE_LABELS, value) if key == "rol" else str(value)
+        for key, value in (("rol", item.get("rol")), ("kaynak", item.get("kaynak")))
+        if value
+    ]
+    if origin:
+        who += f" ({', '.join(origin)})"
+    parts = [_log_text(LOG_ACTION_LABELS, item.get("eylem") or "bilinmeyen eylem")]
+    sound = _sound_label(item.get("ses"))
+    if sound:
+        parts.append(sound)
+    parts.append(_log_text(LOG_RESULT_LABELS, item.get("sonuc") or "bilinmiyor"))
+    return f"{who}: " + " — ".join(parts)
+
+
+def _panel_detail(code: str, item: dict[str, object]) -> str:
+    """Panel kayıtlarının (giriş, çıkış, retler, ayar) ekrandaki ayrıntısı."""
+    parts: list[str] = []
+    if code == "panel_giris" and item.get("sonuc"):
+        parts.append(_log_text(LOG_RESULT_LABELS, item["sonuc"]))
+    if code == "panel_ses_reddi":
+        parts.append(_sound_label(item.get("ses")) or "tanımsız ses")
+    if code == "panel_ayari":
+        if isinstance(item.get("etkin"), bool):
+            parts.append("açık" if item["etkin"] else "kapalı")
+        if item.get("kapi"):
+            parts.append(f"kapı {item['kapi']}")
+    elif item.get("kapi"):
+        parts.append(f"kapı {item['kapi']}")
+    if item.get("neden"):
+        parts.append(_log_text(LOG_REASON_LABELS, item["neden"]))
+    if code == "panel_istek_reddi" and item.get("durum"):
+        parts.append(f"HTTP {item['durum']}")
+    if item.get("adet"):
+        parts.append(f"{item['adet']} kayıt yazılmadı")
+    if item.get("hata"):
+        parts.append(str(item["hata"]))
+    if item.get("kaynak"):
+        parts.append(str(item["kaynak"]))
+    return " — ".join(parts)
 
 
 def format_log_line(item: dict[str, object]) -> str:
@@ -229,10 +380,17 @@ def format_log_line(item: dict[str, object]) -> str:
     level = str(item.get("seviye", ""))
     code = str(item.get("olay", ""))
     title = LOG_EVENT_LABELS.get(code, code.replace("_", " ").capitalize())
-    parts = [str(value) for value in (item.get("olay_adi"), item.get("mesaj") or item.get("hata")) if value]
-    if not parts and item.get("durum"):
-        parts.append(str(item["durum"]).replace("_", " "))
-    detail = " — ".join(parts)
+    if code == "eylem":
+        detail = _audit_detail(item)
+    elif code.startswith("panel_"):
+        detail = _panel_detail(code, item)
+    else:
+        parts = [str(value) for value in (item.get("olay_adi"), item.get("mesaj") or item.get("hata")) if value]
+        if code == "eylem_hatasi" and item.get("eylem"):
+            parts.insert(0, _log_text(LOG_ACTION_LABELS, item["eylem"]))
+        if not parts and item.get("durum"):
+            parts.append(str(item["durum"]).replace("_", " "))
+        detail = " — ".join(parts)
     line = f"{stamp}  ·  {LOG_LEVEL_LABELS.get(level, level.capitalize())}  ·  {title}"
     return f"{line}: {detail}" if detail else line
 
@@ -308,12 +466,34 @@ class OkulZiliApp:
             self.playback,
             self.data_dir,
             RunState(self.data_dir / "calisma-durumu.json"),
-            notify=self._enqueue_notice,
+            notify=self._notify_from_scheduler,
             before_play=self._stop_recess_music_silently,
         )
         self._has_critical_alert = False
         self._shutdown_event = threading.Event()
         self._scheduler_wake_event = threading.Event()
+        # Günlük eylemlerin (çal, durdur, sustur, duraklat, ertele) tek yetkili
+        # giriş noktası; pencere, tepsi ve yerel panel aynı katmanı çağırır.
+        self.service = BellService(
+            self.scheduler,
+            self.playback,
+            lambda: self.config,
+            self.data_dir,
+            self.logger,
+            self._stop_recess_music_silently,
+            self._enqueue_notice,
+            wake=self._scheduler_wake_event.set,
+        )
+        # Yerel panel (Faz 10): varsayılan kapalı. Denetleyici Tk'siz ve ağ
+        # modülsüzdür; sunucu modülü yalnız panel açılırken tembel yüklenir.
+        self.panel = PanelController(
+            self.service,
+            self.data_dir,
+            self.logger,
+            notify=self._enqueue_notice,
+            # Okul adından türeyen panel parolası reddedilir.
+            password_context=lambda: (self.config.school_name,),
+        )
         self._scheduler_thread: threading.Thread | None = None
         self._time_check_thread: threading.Thread | None = None
         self._time_check_wake = threading.Event()
@@ -347,6 +527,7 @@ class OkulZiliApp:
         self._start_time_check_worker()
         self._start_update_check_worker()
         self._prewarm_volume_cache()
+        self._start_panel()
         self._refresh_all()
         self.root.after(UI_CALL_POLL_MS, self._drain_ui_calls)
         self.root.after(100, self._drain_notices)
@@ -359,9 +540,72 @@ class OkulZiliApp:
         """Ziller etkin mi; duraklatma durumunun tek kaynağı zamanlayıcıdır."""
         return not self.scheduler.paused
 
-    @scheduler_running.setter
-    def scheduler_running(self, value: bool) -> None:
-        self.scheduler.set_paused(not value)
+    def _local_actor(self) -> Actor:
+        """Yerel pencere/tepsi kullanıcısı: etkin profilin rolüyle hizmet katmanına gider."""
+        return Actor(role=self.role, label=ROLE_LABELS.get(self.role, self.role), origin=LOCAL_ORIGIN)
+
+    def _notify_from_scheduler(self, notice: SchedulerNotice) -> None:
+        # Zamanlayıcı bildirimi hizmet katmanının durum özetine de düşer;
+        # hizmet henüz kurulmadıysa (açılış sırası) yalnız kuyruğa girer.
+        service = getattr(self, "service", None)
+        if service is not None:
+            service.observe_notice(notice)
+        self._enqueue_notice(notice)
+
+    def _start_panel(self) -> None:
+        """Ayar açıksa yerel paneli başlatır; hiçbir hata zil motorunu etkilemez."""
+        try:
+            self.panel.start_if_enabled()
+        except Exception as exc:
+            log_event(self.logger, "panel_baslatma_hatasi", level="uyarı", hata=type(exc).__name__)
+
+    def _stop_panel(self) -> None:
+        """Her çıkış yolunda çağrılır; yinelenebilir ve süre sınırlıdır."""
+        try:
+            self.panel.stop()
+        except Exception as exc:
+            log_event(self.logger, "panel_durdurma_hatasi", level="uyarı", hata=type(exc).__name__)
+
+    def _is_local_pin(self, candidate: str) -> bool:
+        """Panel parolası yerel bir PIN ile aynı olamaz (U2: PIN ağdan hiç kabul edilmez)."""
+        # PIN yalnız rakamdır; rakam olmayan aday için PBKDF2 koşmaya gerek yok.
+        if not candidate.isdigit():
+            return False
+        return any(self.auth.verify(role, candidate) for role in self.auth.configured_roles())
+
+    def _open_panel_settings(self) -> None:
+        if not self._require_permission("yapilandir"):
+            return
+        PanelSettingsDialog(self.root, self.panel, self._is_local_pin, self._panel_settings_changed)
+
+    def _panel_settings_changed(self) -> None:
+        self._render_panel_badge()
+        self._refresh_preflight()
+
+    def _render_panel_badge(self) -> None:
+        """Panel çalışırken üst çubukta kalıcı "Yerel panel AÇIK" rozeti görünür."""
+        state = self.panel.state()
+        if state.running:
+            self.panel_badge.configure(text=f"●  Yerel panel AÇIK · kapı {state.port}")
+            if not self.panel_badge.winfo_manager():
+                self.panel_badge.pack(side="left", padx=(14, 0))
+        elif self.panel_badge.winfo_manager():
+            self.panel_badge.pack_forget()
+
+    def _poll_panel_alarm(self) -> None:
+        """Panel giriş uyarısı (24 saatlik deneme sınırı, genel kilit ya da art arda hatalı deneme) için bir kez kritik uyarı üretir."""
+        kind = self.panel.take_alarm_kind()
+        if kind is None:
+            return
+        if kind == ALARM_SUSTAINED:
+            log_event(self.logger, "panel_giris_kilidi", level="kritik", tur="surekli")
+            self._enqueue_notice(SchedulerNotice("kritik", SUSTAINED_ALARM_MESSAGE))
+        elif kind == ALARM_GLOBAL:
+            log_event(self.logger, "panel_giris_kilidi", level="kritik")
+            self._enqueue_notice(SchedulerNotice("kritik", GLOBAL_ALARM_MESSAGE))
+        else:
+            log_event(self.logger, "panel_giris_uyarisi", level="kritik")
+            self._enqueue_notice(SchedulerNotice("kritik", CLIENT_ALARM_MESSAGE))
 
     def _post_to_ui(self, callback: Callable[[], None]) -> None:
         """Bir çağrıyı arayüz iş parçacığına bırakır; her iş parçacığından güvenlidir (9.7).
@@ -432,7 +676,9 @@ class OkulZiliApp:
         self.school_label.pack(side="left")
         self.role_label = ctk.CTkLabel(heading, text=f"  •  {ROLE_LABELS.get(self.role, self.role)} profili", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12))
         self.role_label.pack(side="left")
-        self.clock_label = ctk.CTkLabel(top, text="", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold"))
+        # Yalnız panel çalışırken görünür (bkz. _render_panel_badge).
+        self.panel_badge = ctk.CTkLabel(heading, text="", fg_color=WARNING_BG, text_color=WARNING_TEXT, corner_radius=8, padx=10, pady=4, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"))
+        self.clock_label =ctk.CTkLabel(top, text="", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold"))
         self.clock_label.pack(side="right", padx=(16, 0))
         self.header_stop_button = ctk.CTkButton(top, text="■  Sesi durdur", width=118, height=40, corner_radius=10, fg_color=DANGER, hover_color=DANGER_HOVER, text_color="#FFFFFF", command=self._stop_audio, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"))
         self.header_stop_button.pack(side="right", padx=(8, 0))
@@ -597,7 +843,7 @@ class OkulZiliApp:
         self._management_window = window
         window.title("Yönetim merkezi")
         apply_window_icon(window)
-        card = _dialog_card(window, 480, 410)
+        card = _dialog_card(window, 480, 486)
         _dialog_title(card, "Yönetim merkezi", "Okul ayarları, yetki profilleri ve veri güvenliği tek yerde.")
         actions = ctk.CTkFrame(card, fg_color="transparent")
         actions.pack(fill="both", expand=True, padx=26, pady=(0, 10))
@@ -611,6 +857,7 @@ class OkulZiliApp:
             ("Okul ve cihaz ayarları", "Okul adı, ses cihazı ve çalışma toleransları", self._open_settings),
             ("Yetki profilleri", "Yönetici, operatör ve görüntüleme PIN'leri", self._open_profile_manager),
             ("Yedekleme ve geri yükleme", "Ayarları güvenli bir arşive alın veya geri yükleyin", self._backup_menu),
+            ("Yerel panel", "Bu bilgisayarın tarayıcısından zil kontrolü (varsayılan kapalı)", self._open_panel_settings),
         ):
             row = ctk.CTkButton(
                 actions,
@@ -1307,12 +1554,13 @@ class OkulZiliApp:
     def _play_selected_sound(self) -> None:
         sound_id = self._selected_sound_id()
         if sound_id:
-            self._manual_play(sound_id)
+            # Ses listesinden adıyla seçilip dinlenen kayıt: seçim açık onaydır.
+            self._manual_play(sound_id, confirmed=True)
 
     def _play_drill(self, sound_id: str) -> None:
         label = SOUND_BY_ID[sound_id].label
         if messagebox.askyesno("Tatbikat uyarısı", f"{label} alarmı yüksek sesle çalacaktır. Okulun tatbikat prosedürü başlatıldı mı?", parent=self.root):
-            self._manual_play(sound_id)
+            self._manual_play(sound_id, confirmed=True)
 
     def _confirm_ceremony_sound(self, sound_id: str, label: str) -> None:
         if messagebox.askyesno(
@@ -1320,7 +1568,7 @@ class OkulZiliApp:
             f"{label} okulun ses sisteminden yayınlanacaktır. Yayını başlatmak istiyor musunuz?",
             parent=self.root,
         ):
-            self._manual_play(sound_id)
+            self._manual_play(sound_id, confirmed=True)
 
     def _confirm_november_sequence(self) -> None:
         if messagebox.askyesno(
@@ -1328,44 +1576,14 @@ class OkulZiliApp:
             "Paketle gelen iki dakikalık siren ve İstiklâl Marşı tek parça olarak yayınlanacaktır. Akış başlatılsın mı?",
             parent=self.root,
         ):
-            self._manual_sequence(("on_kasim_butun",), "10 Kasım tören provası")
+            self._manual_sequence(("on_kasim_butun",), "10 Kasım tören provası", confirmed=True)
 
-    def _refuse_unknown_sound(self, sound_id: str) -> bool:
-        """Tanımsız ses kimliğini reddeder; reddedildiyse True döner (U3).
-
-        Kimlik ``config.sounds`` içinde yoksa yol veri klasörünün kendisine
-        çözülür ve okulda yedek bip öterdi; bunun yerine hiçbir şey çalınmaz,
-        uyarı kaydı düşülür.
-        """
-        if str(self.config.sounds.get(sound_id, "")).strip():
-            return False
-        log_event(self.logger, "bilinmeyen_ses_reddedildi", level="uyarı", ses=str(sound_id))
-        self._enqueue_notice(
-            SchedulerNotice("uyarı", f"Tanımsız ses kimliği çalınmadı: {sound_id}")
-        )
-        return True
-
-    def _manual_sequence(self, sound_ids: tuple[str, ...], label: str) -> None:
+    def _manual_sequence(self, sound_ids: tuple[str, ...], label: str, *, confirmed: bool = False) -> None:
         if not self._require_permission("gunluk_eylem"):
             return
-        # Dizi başlamadan tümü denetlenir; yarım tören akışı çalınmaz.
-        if any([self._refuse_unknown_sound(sound_id) for sound_id in sound_ids]):
-            return
-        self._stop_recess_music_silently()
-        def worker() -> None:
-            for sound_id in sound_ids:
-                path = self.data_dir / self.config.sounds.get(sound_id, "")
-                result = self.playback.play(
-                    path,
-                    self.config.selected_device,
-                    self.config.bell_volume,
-                    label=label,
-                    source="elle",
-                )
-                self._enqueue_notice(SchedulerNotice("bilgi" if result.success and not result.used_fallback else "kritik", f"{label}: {result.message}", result=result))
-                if not result.success or result.stopped:
-                    break
-        threading.Thread(target=worker, name="manuel-senaryo", daemon=True).start()
+        # Tanımsız ses, meşgul hat ve onay denetimi hizmet katmanındadır;
+        # sonuç bildirim kuyruğundan panele düşer.
+        self.service.ring_sequence(self._local_actor(), sound_ids, label, confirmed=confirmed)
 
     def _apply_permissions(self) -> None:
         # İki yönlü çalışır: gözetimsiz açılışta salt görüntülemeyle kurulan
@@ -1575,11 +1793,16 @@ class OkulZiliApp:
                 paused=not self.scheduler_running,
                 muted=self.scheduler.state.is_muted(now),
             )
+            # Duraklatma hizmet katmanından (panel) da değişebilir; düğme her
+            # turda görünen durumla eşitlenir.
+            self.run_button.configure(text="Zilleri duraklat" if self.scheduler_running else "Zilleri sürdür")
             self.mute_button.configure(
                 text="Bugünkü sessize almayı kaldır"
                 if self.scheduler.state.is_muted(now)
                 else "Bugün zil çalma"
             )
+            self._render_panel_badge()
+            self._poll_panel_alarm()
         finally:
             try:
                 self._dashboard_after_id = self.root.after(1000, self._refresh_dashboard)
@@ -2071,7 +2294,7 @@ class OkulZiliApp:
     def _run_preflight_checks(self) -> list[CheckResult]:
         """Ön kontrol sonuçlarını hesaplar; Tk'ye dokunmadığı için işçide de çağrılabilir."""
         service = PreflightService(self.config, self.engine, self.backend, self.data_dir, self.data_dir)
-        return [*service.run(), self._runtime_health_check(), *self._autostart_checks()]
+        return [*service.run(), self._runtime_health_check(), *self._autostart_checks(), panel_check(self.panel.state())]
 
     def _autostart_checks(self) -> list[CheckResult]:
         try:
@@ -2454,51 +2677,31 @@ class OkulZiliApp:
         del rules[index]
         self._apply_config(replace(self.config, date_rules=rules))
 
-    def _manual_play(self, sound_id: str) -> None:
+    def _manual_play(self, sound_id: str, *, confirmed: bool = False) -> None:
         if not self._require_permission("gunluk_eylem"):
             return
-        if self._refuse_unknown_sound(sound_id):
+        actor = self._local_actor()
+        result = self.service.ring(actor, sound_id, confirmed=confirmed)
+        if result.code != "onay_gerekli":
             return
-        self._stop_recess_music_silently()
-        path = self.data_dir / self.config.sounds.get(sound_id, "")
+        # Onay penceresinden geçmeden gelen tören/tatbikat sesi (U3): hizmet
+        # katmanı reddetti; onay burada, arayüzde alınır.
         definition = SOUND_BY_ID.get(sound_id)
-        play_label = definition.label if definition is not None else sound_id
-        device = (
-            self.config.announcement_device or self.config.selected_device
-            if sound_id == "anons"
-            else self.config.selected_device
-        )
-        def worker() -> None:
-            result = self.playback.play(
-                path, device, self.config.bell_volume, label=play_label, source="elle"
-            )
-            if result.busy:
-                # Zamanlayıcıyla aynı sözleşme: çift çalma engeli kritik arıza
-                # değil uyarıdır ve çalma sonucu taşımaz.
-                self._enqueue_notice(SchedulerNotice("uyarı", result.message))
-                return
-            notice = SchedulerNotice("bilgi" if result.success and not result.used_fallback else "kritik", result.message, result=result)
-            self._enqueue_notice(notice)
-        threading.Thread(target=worker, name="manuel-zil", daemon=True).start()
+        label = definition.label if definition is not None else sound_id
+        if messagebox.askyesno(
+            "Yayın onayı",
+            f"{label} okulun ses sisteminden yayınlanacaktır. Yayını başlatmak istiyor musunuz?",
+            parent=self.root,
+        ):
+            self.service.ring(actor, sound_id, confirmed=True)
 
     def _stop_audio(self) -> None:
         if not self._require_permission("gunluk_eylem"):
             return
-        outcome = self.playback.stop_with_info()
-        stopped_bell = outcome.stopped
-        stopped_music = self.recess_music.stop()
-        if stopped_bell or stopped_music:
-            interrupted = outcome.playback
-            log_event(
-                self.logger,
-                "ses_durduruldu",
-                kaynak="kullanici",
-                kesilen=(interrupted.label if interrupted else None),
-                kesilen_kaynak=(interrupted.source if interrupted else None),
-            )
-            self._enqueue_notice(SchedulerNotice("bilgi", "Çalan ses kullanıcı tarafından durduruldu."))
-        else:
-            self._enqueue_notice(SchedulerNotice("bilgi", "Şu anda çalan bir ses yok."))
+        # Yerel "Sesi durdur" düğmesi açık onaydır: tatbikat alarmı ya da tören
+        # bu bilgisayardan tek tıkla kesilebilmelidir. Uzak kaynak için onay ve
+        # rol şartını hizmet katmanı uygular.
+        self.service.stop_audio(self._local_actor(), confirmed=True)
 
     def _open_first_run_sound_test(self) -> None:
         marker = self.data_dir / "ilk-ses-testi.tamam"
@@ -2507,7 +2710,8 @@ class OkulZiliApp:
         SoundTestDialog(
             self.root,
             sorted(self.config.sounds),
-            self._manual_play,
+            # Kurulum ses testi her kaydı adıyla listeler; "Dinle" açık onaydır.
+            lambda sound_id: self._manual_play(sound_id, confirmed=True),
             lambda: marker.write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8"),
         )
 
@@ -2523,11 +2727,9 @@ class OkulZiliApp:
         """Zilleri hedef duruma getirir; durum değiştiyse True döner (yinelenebilir)."""
         if not self._require_permission("gunluk_eylem"):
             return False
-        changed = self.scheduler.set_paused(paused)
-        self._scheduler_wake_event.set()
+        result = self.service.set_paused(self._local_actor(), paused)
+        changed = bool(result.ok and (result.detail or {}).get("changed"))
         self.run_button.configure(text="Zilleri duraklat" if self.scheduler_running else "Zilleri sürdür")
-        if changed:
-            log_event(self.logger, "zamanlayici_durumu", etkin=self.scheduler_running)
         self.tray.update_status(
             "Okul Zili — Ziller duraklatıldı" if not self.scheduler_running else "Okul Zili — Ziller etkin",
             critical=self.alerts.has_critical,
@@ -2539,27 +2741,15 @@ class OkulZiliApp:
     def _defer_next(self) -> None:
         if not self._require_permission("gunluk_eylem"):
             return
-        try:
-            event = self.scheduler.defer_next(5)
-        except ValueError as exc:
+        result = self.service.defer_next(self._local_actor(), 5)
+        if result.code == "olay_yok":
+            messagebox.showinfo("Erteleme", result.message, parent=self.root)
+            return
+        if not result.ok:
             # Erteleme sınırı (kez / toplam dakika / gün sonu) aşıldı.
-            log_event(self.logger, "zil_erteleme_reddedildi", level="uyarı", gerekce=str(exc))
-            messagebox.showwarning("Erteleme yapılamadı", str(exc), parent=self.root)
+            messagebox.showwarning("Erteleme yapılamadı", result.message, parent=self.root)
             return
-        if event is None:
-            messagebox.showinfo("Erteleme", "Ertelenecek yaklaşan zil bulunamadı.", parent=self.root)
-            return
-        log_event(
-            self.logger,
-            "zil_ertelendi",
-            olay_adi=event.label,
-            yeni_saat=event.scheduled_at.isoformat(timespec="seconds"),
-        )
-        messagebox.showinfo(
-            "Zil ertelendi",
-            f"{event.label} yeni saat: {event.scheduled_at.strftime('%H:%M')}",
-            parent=self.root,
-        )
+        messagebox.showinfo("Zil ertelendi", result.message, parent=self.root)
         self._refresh_dashboard()
 
     def _toggle_mute_today(self) -> None:
@@ -2572,11 +2762,9 @@ class OkulZiliApp:
         """Bugünkü sessize almayı hedef duruma getirir; değiştiyse True döner (yinelenebilir)."""
         if not self._require_permission("gunluk_eylem"):
             return False
-        changed = self.scheduler.set_muted_today(muted, datetime.now())
-        if changed:
-            log_event(self.logger, "gunluk_sessize_alma", etkin=muted)
+        result = self.service.set_muted_today(self._local_actor(), muted)
         self._refresh_dashboard()
-        return changed
+        return bool(result.ok and (result.detail or {}).get("changed"))
 
     def _start_scheduler_worker(self) -> None:
         if self._scheduler_thread is not None and self._scheduler_thread.is_alive():
@@ -2925,9 +3113,11 @@ class OkulZiliApp:
         )
         self._show_alerts(self._last_alerts)
 
-    def _stop_recess_music_silently(self) -> None:
+    def _stop_recess_music_silently(self) -> bool:
+        """Teneffüs müziğini bildirimsiz keser; gerçekten bir şey kesildiyse True döner."""
         if hasattr(self, "recess_music"):
-            self.recess_music.stop()
+            return bool(self.recess_music.stop())
+        return False
 
     def _start_recess_music(self) -> None:
         if not self.config.recess_music_enabled:
@@ -3087,6 +3277,7 @@ class OkulZiliApp:
         log_event(self.logger, "uygulama_kapatildi")
         self._shutdown_event.set()
         self._scheduler_wake_event.set()
+        self._stop_panel()
         self.playback.stop()
         self.recess_music.stop()
         self.tray.stop()
@@ -3162,6 +3353,20 @@ def main() -> int:
         # (Inno ExecAsOriginalUser); arayüz kurulmaz, çıkış kodu sonucu bildirir.
         installed, _detail = autostart.repair()
         return 0 if installed else 14
+    if "--panel-kontrol" in sys.argv:
+        # Yerel panel öz-testi (Faz 10): geçici veri diziniyle 127.0.0.1 üzerinde
+        # boş bir kapıda sunucu açar, gerçek geri döngü isteğiyle /giris için 200
+        # ve yanlış Host için 421 bekler. Arayüz kurulmaz; sunucu modülü yalnız
+        # burada (ve panel açılırken) tembel yüklenir.
+        from . import remote_panel
+
+        panel_ok, panel_detail = remote_panel.self_test()
+        if sys.stdout is not None:
+            try:
+                print(panel_detail)
+            except (OSError, ValueError):
+                pass
+        return 0 if panel_ok else 16
     apply_process_identity()
     ctk.set_appearance_mode("light")
     if "--ses-cihazi-kontrol" in sys.argv:
@@ -3367,6 +3572,7 @@ def main() -> int:
                 app.recess_music.stop()
                 if app._scheduler_thread is not None:
                     app._scheduler_thread.join(timeout=2)
+                app._stop_panel()
                 app.tray.stop()
                 for handler in list(app.logger.handlers):
                     handler.close()
@@ -3422,6 +3628,7 @@ def main() -> int:
                 app.recess_music.stop()
                 if app._scheduler_thread is not None:
                     app._scheduler_thread.join(timeout=2)
+                app._stop_panel()
                 app.tray.stop()
                 for handler in list(app.logger.handlers):
                     handler.close()
@@ -3508,6 +3715,7 @@ def main() -> int:
                 # pystray iş parçacığı daemon değildir; durdurulmazsa süreç
                 # asılı kalır ve kilit bırakıldığı için ikinci örnek açılabilir.
                 app._shutdown_event.set()
+                app._stop_panel()
                 app.tray.stop()
             root.deiconify()
             root.lift()

@@ -54,6 +54,21 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $projectRoot "dist\OkulZili-Windows-x64\_internal\tzdata"))) {
         throw "Paket içinde tzdata yok; derleme Python'ında 'tzdata' kurulu olmalıdır."
     }
+    # Paketli exe öz-test zinciri: kurucu üretilmeden önce paketin içinden koşar.
+    # --panel-kontrol (Faz 10): yerel panel sunucusu 127.0.0.1 üzerinde boş bir
+    # kapıda açılır, /giris 200 ve yanlış Host 421 vermelidir. Penceresiz
+    # derlemede sys.stderr olmadığı için sunucunun günlük yolu burada sınanır.
+    $packagedExe = Join-Path $projectRoot "dist\OkulZili-Windows-x64\OkulZili.exe"
+    if (-not (Test-Path -LiteralPath $packagedExe)) { throw "Paketli exe bulunamadı: $packagedExe" }
+    foreach ($selfTest in @("--panel-kontrol")) {
+        $selfTestProcess = Start-Process -FilePath $packagedExe -ArgumentList $selfTest -PassThru -WindowStyle Hidden
+        if (-not $selfTestProcess.WaitForExit(60000)) {
+            try { $selfTestProcess.Kill() } catch { }
+            throw "Öz-test zaman aşımı: $selfTest"
+        }
+        if ($selfTestProcess.ExitCode -ne 0) { throw "Öz-test başarısız: $selfTest (çıkış kodu $($selfTestProcess.ExitCode))" }
+        Write-Host "Öz-test geçti: $selfTest"
+    }
     $innoCandidates = @(
         "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
         "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",

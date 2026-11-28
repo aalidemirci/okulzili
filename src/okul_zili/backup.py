@@ -13,6 +13,7 @@ import zipfile
 from .config import ConfigError, ensure_current_schema
 from .defaults import with_default_sounds
 from .domain import SchoolConfig
+from .remote_access import FILE_NAME as REMOTE_ACCESS_FILE_NAME
 
 
 class BackupError(RuntimeError):
@@ -22,6 +23,27 @@ class BackupError(RuntimeError):
 # Açılan yedeğin toplam boyut sınırı: sıkıştırma bombası ya da yanlış dosya
 # arayüz iş parçacığını MemoryError ile düşürmesin (8.8).
 MAX_BUNDLE_BYTES = 512 * 1024 * 1024
+
+
+def _is_panel_settings_path(relative: str) -> bool:
+    """Yol, panel ayar dosyasını (``uzak-erisim.json``) ya da türevini gösteriyor mu.
+
+    Panel ayarı ve parola özeti paylaşım yedeğine girmez, geri yüklemeyle de
+    değişmez (Faz 10.4): yedek başka okula taşınır ve elle hazırlanmış bir
+    yedek paneli açıp parolasını değiştirebilirdi. Karşılaştırma harf
+    duyarsızdır ve ad önekine bakar; böylece Windows'un aynı dosyaya çözdüğü
+    sondaki nokta/boşluk ile ``.bozuk-``/``.tmp`` türevleri de kapsanır.
+    """
+    prefix = REMOTE_ACCESS_FILE_NAME.casefold()
+    parts = PurePosixPath(relative.replace("\\", "/")).parts
+    return any(part.strip().casefold().startswith(prefix) for part in parts)
+
+
+def _is_same_file(first: Path, second: Path) -> bool:
+    try:
+        return first.exists() and second.exists() and first.samefile(second)
+    except OSError:
+        return False
 
 
 def _digest(data: bytes) -> str:
@@ -34,6 +56,12 @@ def export_bundle(config: SchoolConfig, data_dir: Path, destination: Path) -> No
     }
     for relative in sorted(set(config.sounds.values())):
         path = data_dir / relative
+        if _is_panel_settings_path(relative) or _is_same_file(
+            path, data_dir / REMOTE_ACCESS_FILE_NAME
+        ):
+            # Ses listesi (elle düzenlenmiş ayar) panel dosyasını gösterse bile
+            # parola özeti yedeğe girmez.
+            continue
         if path.is_file():
             archive_name = PurePosixPath("dosyalar") / PurePosixPath(
                 relative.replace("\\", "/")
@@ -87,6 +115,11 @@ def import_bundle(
                 path = PurePosixPath(name)
                 if path.is_absolute() or ".." in path.parts:
                     raise BackupError("Yedekte güvenli olmayan dosya yolu bulundu.")
+                if _is_panel_settings_path(name):
+                    raise BackupError(
+                        "Yedekte panel ayar dosyası bulundu; bu dosya yedekle taşınmaz. "
+                        "Yedek geri yüklenmedi."
+                    )
             manifest = json.loads(archive.read("manifest.json"))
             if int(manifest.get("format", 0)) != 1:
                 raise BackupError("Desteklenmeyen yedek biçimi.")
@@ -138,6 +171,10 @@ def import_bundle(
             for path in sorted(item for item in staging.rglob("*") if item.is_file()):
                 relative = path.relative_to(staging)
                 destination = data_dir / relative
+                # Ad denetimini aşan bir yazım (ör. kısa 8.3 adı) yine de panel
+                # ayar dosyasına çözülüyorsa geri yükleme durur.
+                if _is_same_file(destination, data_dir / REMOTE_ACCESS_FILE_NAME):
+                    raise BackupError("Yedekte güvenli olmayan dosya yolu bulundu.")
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 previous: Path | None = None
                 if destination.exists():

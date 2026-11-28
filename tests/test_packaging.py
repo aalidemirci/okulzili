@@ -3,8 +3,11 @@ from __future__ import annotations
 import ast
 from importlib import metadata
 import io
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -72,6 +75,87 @@ _FORBIDDEN_NETWORK_TEXT = re.compile(r"\b(curl|wget|Invoke-WebRequest|WinHttp|Wi
 # ile denetlenir (üç tırnak, bitişik dize, anahtar sözcük argümanı).
 _DYNAMIC_IMPORT_TEXT = re.compile(r"(?:\bimport_module|__import__)\s*\(\s*[rRbBuU]{0,2}['\"]([\w.]+)['\"]")
 _DYNAMIC_IMPORT_NAMES = frozenset({"import_module", "__import__"})
+
+
+# Faz 10: GELEN bağlantı kabul eden tek modül ve içe aktarabileceği sunucu
+# modülleri. İzin dosya bazında değil modül bazındadır; eşleşme tam addır
+# ("http.server" izni "http.client" ya da "http" kökünü kapsamaz).
+_SERVER_MODULE_ALLOWANCES: dict[str, frozenset[str]] = {
+    "remote_panel.py": frozenset({"http.server", "socketserver", "socket"}),
+}
+
+
+# remote_panel.py `socket` modülünü bütünüyle içe aktarabildiği için içe aktarma
+# denetimi giden bağlantıyı yakalayamaz; bağlantı AÇAN çağrılar ayrıca denetlenir.
+# Tek izinli yer öz-testin istemci yarısıdır ve hedefi yalnız geri döngüdür.
+_OUTBOUND_SOCKET_NAMES = frozenset(
+    {"create_connection", "connect", "connect_ex", "sendto", "sendmsg", "socketpair"}
+)
+_PANEL_CLIENT_FUNCTION = "_loopback_connect"
+_PANEL_CLIENT_HOST = "LOOPBACK_HOST"
+
+
+def _outbound_socket_violations(text: str, label: str) -> list[str]:
+    """Sunucu modülünde giden bağlantı açan çağrıları listeler (boşsa temiz).
+
+    Kural: ``create_connection`` yalnız ``_loopback_connect`` gövdesinde,
+    ``socket.create_connection((LOOPBACK_HOST, ...), ...)`` biçiminde bir kez
+    çağrılabilir. ``connect`` / ``connect_ex`` / ``sendto`` … adları çağrı,
+    öznitelik erişimi (takma ad) ya da dize (``getattr``) olarak hiç geçemez.
+    """
+    tree = ast.parse(text, filename=label)
+    violations: list[str] = []
+    owners: dict[int, str] = {}
+
+    def assign(node: ast.AST, owner: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else owner
+            owners[id(child)] = inner
+            assign(child, inner)
+
+    assign(tree, "<modül>")
+    permitted_targets: set[int] = set()
+    permitted_calls = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        function = node.func
+        if not (
+            isinstance(function, ast.Attribute)
+            and function.attr == "create_connection"
+            and isinstance(function.value, ast.Name)
+            and function.value.id == "socket"
+            and owners.get(id(node)) == _PANEL_CLIENT_FUNCTION
+        ):
+            continue
+        target = node.args[0] if node.args else None
+        if (
+            isinstance(target, ast.Tuple)
+            and len(target.elts) == 2
+            and isinstance(target.elts[0], ast.Name)
+            and target.elts[0].id == _PANEL_CLIENT_HOST
+        ):
+            permitted_targets.add(id(function))
+            permitted_calls += 1
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            used = node.attr
+        elif isinstance(node, ast.Name):
+            used = node.id
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            used = node.value
+        elif isinstance(node, ast.alias):
+            used = node.name
+        else:
+            continue
+        if used in _OUTBOUND_SOCKET_NAMES and id(node) not in permitted_targets:
+            violations.append(
+                f"{label}: giden bağlantı '{used}' (satır {getattr(node, 'lineno', 0)}); yalnız "
+                f"{_PANEL_CLIENT_FUNCTION} içinde socket.create_connection(({_PANEL_CLIENT_HOST}, kapı), …) serbesttir"
+            )
+    if permitted_calls > 1:
+        violations.append(f"{label}: {_PANEL_CLIENT_FUNCTION} içinde birden çok bağlantı çağrısı")
+    return violations
 
 
 def _is_forbidden_network_module(name: str) -> bool:
@@ -353,17 +437,27 @@ class PackagingDefinitionTests(unittest.TestCase):
             self.assertIn(expected, licenses)
 
     def test_runtime_has_no_network_client_dependency(self) -> None:
-        # Bilinçli üç istisna dışında hiçbir modül ağ istemcisi YA DA sunucusu
-        # (dinleyen soket, HTTP sunucusu, TLS/soket çoklayıcı) içeremez:
+        # GİDEN üç bilinçli istisna dışında hiçbir modül ağ istemcisi YA DA
+        # sunucusu (dinleyen soket, HTTP sunucusu, TLS/soket çoklayıcı) içeremez:
         # sound_catalog yalnız yönetici onayıyla MEB indirmesi yapar,
         # time_check yalnız isteğe bağlı SNTP saat karşılaştırması yapar,
         # update_check yalnız okulapp.org'dan sürüm numarasını okur.
         # Yollar pakete göredir; tarama alt paketleri de kapsar (U11) — alt
         # pakete konan bir modül ad benzerliğiyle istisnaya giremez.
+        #
+        # GELEN tek istisna (Faz 10): remote_panel.py — varsayılan kapalı yerel
+        # panel sunucusu. İstisnası dosyanın tamamı için değil, MODÜL BAZINDADIR
+        # (_SERVER_MODULE_ALLOWANCES): yalnız adı yazılı sunucu modüllerini içe
+        # aktarabilir; giden istemciler (urllib, http.client, requests, ssl…),
+        # indirme araçları ve dinamik içe aktarma orada da yasaktır. `socket`
+        # ile açılabilecek giden bağlantı ayrı testte AST ile denetlenir
+        # (test_panel_server_opens_no_outbound_connection_except_loopback_self_test).
+        # services.py, remote_access.py ve panel_control.py olağan kurala tabidir.
         allowed_sources = {"sound_catalog.py", "time_check.py", "update_check.py"}
         package_root = ROOT / "src" / "okul_zili"
         scanned: set[str] = set()
         violations: list[str] = []
+        used_allowances: dict[str, set[str]] = {label: set() for label in _SERVER_MODULE_ALLOWANCES}
         for source in sorted(package_root.rglob("*.py")):
             relative = source.relative_to(package_root)
             if "__pycache__" in relative.parts:
@@ -372,10 +466,115 @@ class PackagingDefinitionTests(unittest.TestCase):
             scanned.add(label)
             if label in allowed_sources:
                 continue
-            violations.extend(_network_violations(source.read_text(encoding="utf-8"), label))
+            found = _network_violations(source.read_text(encoding="utf-8"), label)
+            permitted = {f"{label}: {name}": name for name in _SERVER_MODULE_ALLOWANCES.get(label, ())}
+            for violation in found:
+                if violation in permitted:
+                    used_allowances[label].add(permitted[violation])
+                else:
+                    violations.append(violation)
         self.assertEqual([], violations)
         # İstisna listesi bayatlamasın: adı geçen her modül gerçekten var.
         self.assertEqual(set(), allowed_sources - scanned)
+        self.assertEqual(set(), set(_SERVER_MODULE_ALLOWANCES) - scanned)
+        # İzin verilen her sunucu modülü gerçekten kullanılıyor; fazlası listede durmaz.
+        for label, modules in _SERVER_MODULE_ALLOWANCES.items():
+            with self.subTest(dosya=label):
+                self.assertEqual(set(modules), used_allowances[label])
+        # Bu sözleşmenin adı geçen modülleri olağan (istisnasız) kuralla taranır.
+        for label in ("services.py", "remote_access.py", "panel_control.py", "app.py", "dialogs.py", "preflight.py", "backup.py"):
+            self.assertIn(label, scanned)
+            self.assertNotIn(label, allowed_sources)
+            self.assertNotIn(label, _SERVER_MODULE_ALLOWANCES)
+
+    def test_server_exception_is_per_module_and_keeps_clients_forbidden(self) -> None:
+        # Tek gelen-bağlantı istisnası ve yalnız üç sunucu/taşıma modülü.
+        self.assertEqual({"remote_panel.py"}, set(_SERVER_MODULE_ALLOWANCES))
+        self.assertEqual({"http.server", "socketserver", "socket"}, set(_SERVER_MODULE_ALLOWANCES["remote_panel.py"]))
+        label = "remote_panel.py"
+        permitted = {f"{label}: {name}" for name in _SERVER_MODULE_ALLOWANCES[label]}
+
+        def remaining(text: str) -> list[str]:
+            return [item for item in _network_violations(text, label) if item not in permitted]
+
+        # İzinli biçimler temiz geçer.
+        self.assertEqual([], remaining("import http.server\nimport socketserver\nimport socket\n"))
+        # Giden istemciler, TLS, çoklayıcılar, kardeş alt modüller ve dolaylı
+        # yollar sunucu modülünde de ihlaldir.
+        for text in (
+            "import urllib.request\n",
+            "from urllib import request\n",
+            "import http.client\n",
+            "from http import client\n",
+            "import http\n",
+            "from http import server\n",  # "http" kökü de gelir; açık "import http.server" biçimi istenir
+            "import requests\n",
+            "import ssl\n",
+            "import select\n",
+            "import selectors\n",
+            "import asyncio\n",
+            "import ftplib\n",
+            "import smtplib\n",
+            "import _socket\n",
+            "from socket import create_connection\n",
+            "import importlib\nimportlib.import_module('urllib.request')\n",
+            "__import__('http.client')\n",
+            "import subprocess\nsubprocess.run(['curl', 'x'])\n",
+        ):
+            with self.subTest(kaynak=text):
+                self.assertNotEqual([], remaining(text))
+
+    def test_panel_server_opens_no_outbound_connection_except_loopback_self_test(self) -> None:
+        # "Giden istemciler remote_panel.py'de de yasaktır" beyanının uygulaması:
+        # modül `socket`i içe aktarabildiği için bağlantı açan çağrılar AST ile
+        # denetlenir. Tek istisna öz-testin geri döngü bağlantısıdır.
+        source = (ROOT / "src" / "okul_zili" / "remote_panel.py").read_text(encoding="utf-8")
+        self.assertEqual([], _outbound_socket_violations(source, "remote_panel.py"))
+        tree = ast.parse(source)
+        client = next(
+            node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == _PANEL_CLIENT_FUNCTION
+        )
+        calls = [
+            node
+            for node in ast.walk(client)
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "create_connection"
+        ]
+        self.assertEqual(1, len(calls))
+        self.assertIn(f"{_PANEL_CLIENT_HOST} = \"127.0.0.1\"", (ROOT / "src" / "okul_zili" / "remote_access.py").read_text(encoding="utf-8"))
+        self.assertIn("LOOPBACK_HOST,", source)  # remote_access'ten içe aktarılır, yeniden tanımlanmaz
+        self.assertNotIn("LOOPBACK_HOST =", source)
+
+    def test_outbound_socket_checker_flags_every_escape(self) -> None:
+        allowed = (
+            "import socket\n"
+            "def _loopback_connect(port, timeout):\n"
+            "    return socket.create_connection((LOOPBACK_HOST, port), timeout=timeout)\n"
+        )
+        self.assertEqual([], _outbound_socket_violations(allowed, "ornek.py"))
+        for text in (
+            # başka işlevde ya da modül düzeyinde
+            "import socket\ndef self_test():\n    socket.create_connection((LOOPBACK_HOST, 1)).close()\n",
+            "import socket\nsocket.create_connection((LOOPBACK_HOST, 80))\n",
+            # izinli işlevde ama başka hedefe
+            "import socket\ndef _loopback_connect(port, timeout):\n    return socket.create_connection(('herhangi.adres', 80))\n",
+            "import socket\ndef _loopback_connect(port, timeout):\n    return socket.create_connection((host, port))\n",
+            "import socket\ndef _loopback_connect(port, timeout):\n    return socket.create_connection(address)\n",
+            # izinli işlevde ikinci bağlantı
+            allowed + "    socket.create_connection((LOOPBACK_HOST, port))\n",
+            # ham soket yöntemleri
+            "import socket\ndef f():\n    s = socket.socket()\n    s.connect(('1.2.3.4', 80))\n",
+            "import socket\ndef f():\n    socket.socket().connect_ex(('1.2.3.4', 80))\n",
+            "import socket\ndef f(s):\n    s.sendto(b'x', ('1.2.3.4', 53))\n",
+            # takma ad ve dolaylı erişim
+            "import socket\nopen_it = socket.create_connection\n",
+            "import socket\ndef _loopback_connect(port, timeout):\n    f = socket.create_connection\n    return f((LOOPBACK_HOST, port))\n",
+            "import socket\ngetattr(socket, 'create_connection')(('1.2.3.4', 80))\n",
+            "import socket\ndef f(s):\n    getattr(s, 'connect')(('1.2.3.4', 80))\n",
+            "import socket as ag\ndef _loopback_connect(port, timeout):\n    return ag.create_connection((LOOPBACK_HOST, port))\n",
+            "from socket import create_connection\n",
+        ):
+            with self.subTest(kaynak=text):
+                self.assertNotEqual([], _outbound_socket_violations(text, "ornek.py"))
 
     def test_network_checker_flags_server_and_dynamic_imports(self) -> None:
         # U11: denetleyicinin kendisi sınanır; sunucu/taşıma modülleri ve
@@ -613,6 +812,126 @@ class PackagingDefinitionTests(unittest.TestCase):
                     if forbidden.search(node.value):
                         violations.append(f"{filename}: {node.value}")
         self.assertEqual([], violations)
+
+
+class PanelPackagingTests(unittest.TestCase):
+    """Faz 10.5: panel kapalıyken sunucu kodu yüklenmez; öz-test zincire bağlıdır."""
+
+    def test_disabled_panel_never_loads_server_modules(self) -> None:
+        # Ayrı süreçte: uygulamanın tamamı, hizmet katmanı, panel ayarı ve
+        # denetleyicisi içe aktarılır; parçalar varsayılan (kapalı) ayarla
+        # kurulur ve açılıştaki başlatma adımı koşar. Sunucu modülleri ve
+        # remote_panel sys.modules'a HİÇ girmemelidir.
+        script = "\n".join(
+            (
+                "import logging, sys, tempfile",
+                "from pathlib import Path",
+                "import okul_zili.app",
+                "import okul_zili.services",
+                "import okul_zili.remote_access as erisim",
+                "from okul_zili.panel_control import PanelController",
+                "with tempfile.TemporaryDirectory() as dizin:",
+                "    depo = erisim.RemoteAccessRepository.for_data_dir(Path(dizin))",
+                "    erisim.PanelThrottle()",
+                "    erisim.SessionStore()",
+                "    gunluk = logging.Logger('panel-kapali')",
+                "    gunluk.addHandler(logging.NullHandler())",
+                "    denetleyici = PanelController(None, Path(dizin), gunluk, repository=depo)",
+                "    durum = denetleyici.start_if_enabled()",
+                "    assert durum.code == 'kapali' and not durum.running, durum",
+                "    assert not depo.panel_enabled",
+                "    denetleyici.stop()",
+                "    assert not (Path(dizin) / erisim.FILE_NAME).exists()",
+                "yuklu = [ad for ad in ('http.server', 'socketserver', 'okul_zili.remote_panel') if ad in sys.modules]",
+                "print('YUKLU=' + ','.join(yuklu))",
+                "raise SystemExit(1 if yuklu else 0)",
+            )
+        )
+        environment = dict(os.environ)
+        environment["PYTHONPATH"] = str(ROOT / "src")
+        environment["PYTHONIOENCODING"] = "utf-8"
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            env=environment,
+            cwd=str(ROOT),
+        )
+        self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+        self.assertIn("YUKLU=\n", completed.stdout.replace("\r\n", "\n"))
+
+    def test_remote_panel_is_only_imported_lazily(self) -> None:
+        # Sunucu modülü yalnız iki yerde ve yalnız işlev gövdesinde içe
+        # aktarılır: panel açılırken (panel_control) ve --panel-kontrol
+        # öz-testinde (app.main). Modül düzeyinde içe aktarma, panel kapalıyken
+        # http.server'ı sürece sokardı.
+        package_root = ROOT / "src" / "okul_zili"
+        importers: dict[str, list[str]] = {}
+        for source in sorted(package_root.rglob("*.py")):
+            relative = source.relative_to(package_root)
+            if "__pycache__" in relative.parts or relative.as_posix() == "remote_panel.py":
+                continue
+            text = source.read_text(encoding="utf-8")
+            tree = ast.parse(text, filename=str(source))
+            lazy_nodes: set[int] = set()
+            for function in ast.walk(tree):
+                if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    lazy_nodes.update(id(node) for node in ast.walk(function))
+            for node in ast.walk(tree):
+                hit = False
+                if isinstance(node, ast.ImportFrom):
+                    module = node.module or ""
+                    hit = module.split(".")[-1] == "remote_panel" or any(alias.name == "remote_panel" for alias in node.names)
+                elif isinstance(node, ast.Import):
+                    hit = any(alias.name.split(".")[-1] == "remote_panel" for alias in node.names)
+                if hit:
+                    where = "tembel" if id(node) in lazy_nodes else "modul_duzeyi"
+                    importers.setdefault(relative.as_posix(), []).append(where)
+            # Dinamik yükleme yoluyla da gelmesin.
+            self.assertNotRegex(text, r"import_module\([^)]*remote_panel")
+        self.assertEqual({"app.py": ["tembel"], "panel_control.py": ["tembel"]}, importers)
+        # app.py'deki tek içe aktarma main() içindeki öz-test dalıdır.
+        app_tree = ast.parse((package_root / "app.py").read_text(encoding="utf-8"))
+        main = next(node for node in app_tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+        self.assertTrue(
+            any(
+                isinstance(node, ast.ImportFrom) and any(alias.name == "remote_panel" for alias in node.names)
+                for node in ast.walk(main)
+            )
+        )
+
+    def test_panel_self_test_flag_is_registered_and_in_build_chain(self) -> None:
+        app_source = (ROOT / "src" / "okul_zili" / "app.py").read_text(encoding="utf-8")
+        tree = ast.parse(app_source)
+        main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+        flags = {
+            node.value
+            for node in ast.walk(main)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("--")
+        }
+        self.assertIn("--panel-kontrol", flags)
+        # Öz-test sunucunun kendi self_test() işlevini çağırır.
+        self.assertTrue(
+            any(
+                isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "self_test"
+                for node in ast.walk(main)
+            )
+        )
+        build_script = (ROOT / "packaging" / "windows" / "build.ps1").read_text(encoding="utf-8")
+        self.assertIn('"--panel-kontrol"', build_script)
+        # Zincir PyInstaller'dan sonra, kurucudan önce koşar; zaman aşımı ve
+        # çıkış kodu denetlenir (7.10: asılı kalan öz-test başarılı sayılmaz).
+        self.assertLess(build_script.index("PyInstaller --clean"), build_script.index('"--panel-kontrol"'))
+        self.assertLess(build_script.index('"--panel-kontrol"'), build_script.index("okul-zili.iss"))
+        self.assertIn("WaitForExit(60000)", build_script)
+        self.assertIn("$selfTestProcess.ExitCode -ne 0", build_script)
+        # Varlıklar pakete girer (panel.css / panel.js).
+        project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn("assets/panel/*.css", project)
+        self.assertIn("assets/panel/*.js", project)
 
 
 if __name__ == "__main__":

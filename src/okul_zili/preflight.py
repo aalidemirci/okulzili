@@ -21,6 +21,22 @@ class CheckResult:
     detail: str
 
 
+def panel_check(state: object) -> CheckResult:
+    """Yerel panelin sistem kontrolü satırı (Faz 10).
+
+    ``state`` panel denetleyicisinin durum kaydıdır (``level`` ve ``detail``
+    alanları okunur). Ön kontrol ağ modülü içe aktarmaz; satır yalnız
+    denetleyicinin bildirdiği durumu gösterir: çalışıyor / kapalı / kapı
+    kullanımda / ayar dosyası okunamadı (kapalı). Tanınmayan durum ihtiyaten
+    uyarı sayılır.
+    """
+    level = getattr(state, "level", None)
+    detail = getattr(state, "detail", None)
+    if level not in ("iyi", "uyarı", "kritik") or not isinstance(detail, str) or not detail:
+        return CheckResult("panel", "uyarı", "Yerel panel", "Yerel panelin durumu okunamadı.")
+    return CheckResult("panel", level, "Yerel panel", detail)
+
+
 class PreflightService:
     def __init__(
         self,

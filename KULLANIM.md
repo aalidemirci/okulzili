@@ -95,9 +95,23 @@ Hazır İstiklâl Marşı ve 10 Kasım akışları için **Tatil ve törenler �
 
 Okul Zili haftada en çok bir kez, internet varsa, `okulapp.org`'dan yalnız en son sürümün numarasını okur; okul, kişi ya da bilgisayar bilgisi gönderilmez ve hiçbir şey kendiliğinden indirilip kurulmaz. Yeni sürüm yayımlandığında kenar çubuğunda **Yeni sürüm** düğmesi belirir. **Hakkında ve Lisans** sayfasındaki **Şimdi denetle** elle denetler, **İndirme sayfası** tarayıcıda okulapp.org'u açar. Kurulumu ders saati dışında yapın: kurucu çalışan uygulamayı kapatır, kurulum sonunda **Okul Zili'ni çalıştır** seçeneğiyle yeniden açılır; ayarlarınız ve sesleriniz korunur. Otomatik denetimi **Yönetim → Okul ve cihaz ayarları** bölümünden kapatabilirsiniz.
 
+## Yerel panel
+
+Yerel panel, zil bilgisayarının **kendi tarayıcısında** açılan küçük bir kontrol sayfasıdır: öğrenci/öğretmen/teneffüs/blok geçiş zili ve kayıtlı anonsu çalar, sesi durdurur, **Bugün zil çalma**yı açıp kapatır ve sonraki zili 5 dakika erteler. Sayfada okul adı, zil bilgisayarının saati, sonraki zil ve o an çalan yayın görünür.
+
+- **Bu sürümde panel yalnız zil bilgisayarının kendisinden açılır** (`http://127.0.0.1:8765`). Okul ağındaki başka bilgisayar, telefon ya da akıllı tahta panele erişemez. Varsayılan olarak **kapalıdır**; kapalıyken uygulama hiçbir bağlantı kabul etmez.
+- **Açmak için:** yönetici profiliyle **Yönetim → Yerel panel** bölümüne girin. Önce **Parola belirle** ile panel parolasını tanımlayın, sonra **Paneli aç**a basın. Panel açıkken üst çubukta **Yerel panel AÇIK** rozeti durur; **Sistem kontrolü** sayfasında "Yerel panel" satırı adresi gösterir. Kapatmak için aynı pencerede **Paneli kapat**.
+- **Parola kuralları:** en az 10 karakter; yalnız rakamlardan oluşamaz; en az dört farklı karakter içermelidir; yönetici/nöbetçi/görüntüleme PIN'leriyle aynı olamaz; kolay tahmin edilen parolalar (okul adı, "parola"/"password" gibi yaygın sözcükler ve bunların `p@ssw0rd` gibi rakam/simgeyle yazımı, `qwerty`, `1qaz2wsx` ya da `123456` gibi klavye ve sayı dizileri, yinelemeler, yalnız yıl eklenmiş sözcükler) kabul edilmez. Bu denetim her zayıf parolayı yakalayamaz; en güvenlisi **Öner** düğmesidir. Yerel PIN panelde kullanılmaz, panel parolası da uygulama girişinde geçmez. **Öner** düğmesi güçlü bir parola üretir ve yalnız o pencerede bir kez gösterir; not alın. Parola değişince açık panel oturumları kapanır. Parolayı tarayıcıya kaydetmeyin.
+- **Panelden yapılamayanlar:** İstiklâl Marşı, saygı duruşu, sınav anonsları, tatbikat ve ikaz sesleri panelden çalınamaz; tören ya da ikaz yayını panelden durdurulamaz; **Zilleri duraklat** panelde yoktur. Bunlar için uygulama penceresini kullanın.
+- Panelde 15 dakika işlem yapılmazsa oturum kapanır; işiniz bitince **Çıkış**a basın. Art arda hatalı parola girilirse (beşinci hatadan sonra) her hatada bekleme süresi uzar: 2 saniyeden başlar, en çok 5 dakikaya çıkar; bekleme sırasında doğru parola da kabul edilmez. Art arda sekizinci hatada uygulama penceresinde **kritik uyarı** çıkar (denemeler sürerse yinelenir). Arada doğru parolayla girilmiş olsa bile son 24 saatte 20 hatalı deneme birikirse ayrı bir **kritik uyarı** çıkar ve o andan sonra her hatalı deneme bütün panel girişlerini 5 dakika kilitler. Beklemeyi ve kilidi kaldırmak için yönetici profiliyle **Yönetim → Yerel panel → Giriş kilidini sıfırla**ya basın. Ziller bunların hiçbirinden etkilenmez.
+- Panelden yapılan her işlem olay günlüğüne "panel" etiketiyle yazılır ve **Olay günlüğü** sayfasında kimin, hangi adresten, neyi, hangi sonuçla yaptığı okunur (ör. `Eylem kaydı: panel (nöbetçi, 127.0.0.1): Zil çal — … — tamam`). Panel girişleri (başarılı ve hatalı) ve çıkışlar da aynı sayfada görünür.
+- **Sesi durdur** düğmesi her basışta işlenir. Aynı zil ya da erteleme düğmesine 3 saniye içinde ikinci kez basılırsa ikinci istek yinelenmez (çift tıklama koruması).
+
+Kapı numarası (varsayılan 8765) aynı pencereden değiştirilebilir. Panel ayarı ve parolası yedek dosyasına girmez.
+
 ## Yedek alma ve başka bilgisayara taşıma
 
-Yönetici profiliyle üst çubuktaki **Yönetim → Yedekleme ve geri yükleme** bölümünü kullanın. `.okulzili` dosyası programı ve kullanılan sesleri içerir; PIN ve günlükleri içermez. Geri yüklemeden önce seçtiğiniz dosyanın doğru okula ait olduğunu doğrulayın.
+Yönetici profiliyle üst çubuktaki **Yönetim → Yedekleme ve geri yükleme** bölümünü kullanın. `.okulzili` dosyası programı ve kullanılan sesleri içerir; PIN, günlükler ve yerel panel ayarı/parolasını içermez. Geri yüklemeden önce seçtiğiniz dosyanın doğru okula ait olduğunu doğrulayın.
 
 ## Gün sonu
 

@@ -31,12 +31,21 @@ yoktur; `.venv` 3.13'tür ve PyInstaller içermez. Testleri ve derlemeyi
 - **Test çatısı yalnız standart `unittest`.** pytest'e özgü özellik (fixture,
   `pytest.raises` vb.) kullanma; CI unittest ile koşar ve üçüncü taraf test
   bağımlılığı yoktur.
-- **Çevrimdışı ilkesi:** uygulama ağa yalnız bilinçli üç istisnayla çıkar:
+- **Çevrimdışı ilkesi:** ağ kullanımı dört bilinçli istisnayla sınırlıdır;
+  kanonik tanım MIMARI.md "Ağ kullanımı" bölümüdür. **Giden** üç istisna:
   `sound_catalog.py` (yalnız `*.meb.gov.tr`, yönetici onayıyla),
   `time_check.py` (varsayılan kapalı SNTP) ve `update_check.py` (varsayılan
   açık, haftada bir, yalnız `okulapp.org/okul-zili/surum.json`; kimlik/sürüm
-  göndermez, yalnız bildirir). `test_packaging.py` diğer tüm modüllerde ağ
-  istemcisi importunu (`socket`, `urllib`, `requests`…) reddeder.
+  göndermez, yalnız bildirir). **Gelen** tek istisna: `remote_panel.py`
+  (yerel panel; varsayılan kapalı, yalnız yerel yönetici açar, bu sürümde
+  yalnız `127.0.0.1`'i dinler, modül yalnız panel açılırken tembel yüklenir —
+  kapalıyken dinleyen kapı yoktur ve `http.server` sürece girmez).
+  `test_packaging.py` diğer tüm modüllerde ağ istemcisi ve sunucusu importunu
+  (`socket`, `urllib`, `requests`, `http.server`…) reddeder; `remote_panel.py`
+  yalnız adı yazılı sunucu modüllerini (`http.server`, `socketserver`,
+  `socket`) içe aktarabilir, giden istemciler orada da yasaktır (tek giden
+  bağlantısı `--panel-kontrol` öz-testinin `_loopback_connect` ile kendi
+  sunucusuna yaptığı geri döngü bağlantısıdır; test bunu AST ile denetler).
 - **Sürüm tek kaynaktan:** `src/okul_zili/__init__.py`. `test_packaging.py`
   senkronu pyproject.toml, uv.lock, okul-zili.iss, packaging/linux/control, KURULUM.md
   ve SURUM-NOTLARI.md ile denetler — sürüm yükseltirken hepsi birlikte değişir.

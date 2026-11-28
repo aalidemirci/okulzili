@@ -32,7 +32,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-okul_zili = ["assets/*.png", "assets/*.ico", "assets/sounds/*.wav"]
+okul_zili = ["assets/*.png", "assets/*.ico", "assets/sounds/*.wav", "assets/panel/*.css", "assets/panel/*.js"]
 
 [tool.setuptools.data-files]
 "share/okul-zili/licenses" = ["THIRD_PARTY_LICENSES/*"]
