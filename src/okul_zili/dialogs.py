@@ -1784,3 +1784,265 @@ class ScheduleResetDialog(SafeModalToplevel):
             return
         self.on_apply(clear_days, build_days, schedule, self.clear_extras_var.get())
         self.destroy()
+
+
+class PanelPasswordDialog(SafeModalToplevel):
+    """Yerel panel parolasını belirler (Faz 10).
+
+    ``submit`` parolayı kaydeder; kurala uymayan parola için ``ValueError``,
+    yazım hatası için ``RuntimeError`` verir ve pencere açık kalır. "Öner"
+    düğmesi ``suggest`` ile üretilen parolayı iki alana yazar ve açık metin
+    olarak YALNIZ bu pencerede, bir kez gösterir. Parola günlüğe yazılmaz.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        submit: Callable[[str], None],
+        suggest: Callable[[], str],
+    ) -> None:
+        super().__init__(parent)
+        self._submit = submit
+        self._suggest = suggest
+        self.saved = False
+        self.title("Okul Zili — Panel parolası")
+        apply_window_icon(self)
+        self.password_var = tk.StringVar()
+        self.repeat_var = tk.StringVar()
+        card = _dialog_card(self, 560, 560)
+        _dialog_title(
+            card,
+            "Panel parolası",
+            "Panelin kendi parolası vardır; yerel PIN panelde kullanılamaz. "
+            "En az 10 karakter olmalı, yalnız rakamlardan oluşamaz. "
+            "Parola bu bilgisayarda özetlenerek saklanır, hiçbir yere gönderilmez.",
+        )
+        label_font = ctk.CTkFont("Segoe UI Variable Text", 12, "bold")
+        ctk.CTkLabel(card, text="Yeni parola", text_color=INK_SUBTLE, anchor="w", font=label_font).pack(fill="x", padx=26)
+        self.password_entry = ctk.CTkEntry(card, textvariable=self.password_var, show="●", height=44, corner_radius=10, fg_color=INPUT, border_color=BORDER)
+        self.password_entry.pack(fill="x", padx=26, pady=(5, 12))
+        ctk.CTkLabel(card, text="Yeni parola (tekrar)", text_color=INK_SUBTLE, anchor="w", font=label_font).pack(fill="x", padx=26)
+        self.repeat_entry = ctk.CTkEntry(card, textvariable=self.repeat_var, show="●", height=44, corner_radius=10, fg_color=INPUT, border_color=BORDER)
+        self.repeat_entry.pack(fill="x", padx=26, pady=(5, 8))
+        self.message_label = ctk.CTkLabel(
+            card,
+            text="En güvenlisi 'Öner' düğmesiyle üretilen paroladır. Kendiniz yazarsanız okul adı, "
+            "yaygın sözcük, klavye ya da sayı dizisi içeren parolalar kabul edilmez.",
+            text_color=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=470,
+            font=ctk.CTkFont("Segoe UI Variable Text", 11),
+        )
+        self.message_label.pack(fill="x", padx=26, pady=(0, 12))
+        buttons = ctk.CTkFrame(card, fg_color="transparent")
+        buttons.pack(fill="x", padx=26, pady=(0, 24))
+        _secondary_button(buttons, "Öner", self._fill_suggestion, 90).pack(side="left")
+        _primary_button(buttons, "Parolayı kaydet", self._save, 160).pack(side="right")
+        _secondary_button(buttons, "Vazgeç", self.destroy, 100).pack(side="right", padx=(0, 10))
+        self.bind("<Return>", lambda event: self._save())
+        self.password_entry.focus_set()
+
+    def _fill_suggestion(self) -> None:
+        suggestion = self._suggest()
+        self.password_var.set(suggestion)
+        self.repeat_var.set(suggestion)
+        # Önerilen parola yalnız burada, bir kez açık metin görünür.
+        self.password_entry.configure(show="")
+        self.repeat_entry.configure(show="")
+        self.message_label.configure(
+            text="Önerilen parola yukarıda açık görünüyor. ŞİMDİ not alın: kaydedildikten sonra bir daha gösterilmez.",
+            text_color=WARNING_TEXT,
+        )
+
+    def _save(self) -> None:
+        password = self.password_var.get()
+        if password != self.repeat_var.get():
+            self.message_label.configure(text="Girilen iki parola aynı değil. Lütfen yeniden deneyin.", text_color=CRITICAL)
+            self.repeat_var.set("")
+            return
+        try:
+            self._submit(password)
+        except (ValueError, RuntimeError) as exc:
+            self.message_label.configure(text=str(exc), text_color=CRITICAL)
+            return
+        self.saved = True
+        self.password_var.set("")
+        self.repeat_var.set("")
+        self.destroy()
+
+
+class PanelSettingsDialog(SafeModalToplevel):
+    """Yerel panel ayarları: aç/kapat, parola ve kapı (Faz 10).
+
+    Yalnız yerel yönetici açar (çağıran ``yapilandir`` yetkisini doğrular).
+    ``controller`` panel denetleyicisidir (``state``, ``set_enabled``,
+    ``set_password``, ``set_port``, ``suggest_password``,
+    ``reset_login_throttle``); bu pencere ağ modülü
+    içe aktarmaz. Bu sürümde panel yalnız zil bilgisayarının kendisinden
+    (127.0.0.1) açılır.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        controller: object,
+        is_local_pin: Callable[[str], bool],
+        on_change: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.controller = controller
+        self._is_local_pin = is_local_pin
+        self._on_change = on_change
+        self.title("Okul Zili — Yerel panel")
+        apply_window_icon(self)
+        self.port_var = tk.StringVar()
+        card = _dialog_card(self, 620, 690)
+        _dialog_title(
+            card,
+            "Yerel panel",
+            "Zil çalma, ses durdurma, bugünü sessize alma ve erteleme için küçük bir web sayfası. "
+            "Bu sürümde yalnız bu bilgisayarın tarayıcısından açılır; okul ağına açılmaz. "
+            "Kapalıyken uygulama hiçbir bağlantı kabul etmez.",
+        )
+        status_card = ctk.CTkFrame(card, fg_color=SURFACE_ALT, corner_radius=12)
+        status_card.pack(fill="x", padx=26, pady=(0, 12))
+        self.status_label = ctk.CTkLabel(status_card, text="", anchor="w", justify="left", wraplength=520, text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold"))
+        self.status_label.pack(fill="x", padx=14, pady=(12, 2))
+        self.detail_label = ctk.CTkLabel(status_card, text="", anchor="w", justify="left", wraplength=520, text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12))
+        self.detail_label.pack(fill="x", padx=14, pady=(0, 12))
+
+        address_row = ctk.CTkFrame(card, fg_color="transparent")
+        address_row.pack(fill="x", padx=26, pady=(0, 10))
+        ctk.CTkLabel(address_row, text="Adres", width=110, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(side="left")
+        self.address_label = ctk.CTkLabel(address_row, text="", anchor="w", text_color=INK, font=ctk.CTkFont("Consolas", 13))
+        self.address_label.pack(side="left", fill="x", expand=True)
+        self.copy_button = _secondary_button(address_row, "Adresi kopyala", self._copy_address, 130)
+        self.copy_button.pack(side="right")
+
+        port_row = ctk.CTkFrame(card, fg_color="transparent")
+        port_row.pack(fill="x", padx=26, pady=(0, 10))
+        ctk.CTkLabel(port_row, text="Kapı numarası", width=110, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(side="left")
+        ctk.CTkEntry(port_row, textvariable=self.port_var, width=110, height=40, corner_radius=10, fg_color=INPUT, border_color=BORDER).pack(side="left")
+        ctk.CTkLabel(port_row, text="1024–65535", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 11)).pack(side="left", padx=10)
+        _secondary_button(port_row, "Kapıyı kaydet", self._save_port, 130).pack(side="right")
+
+        password_row = ctk.CTkFrame(card, fg_color="transparent")
+        password_row.pack(fill="x", padx=26, pady=(0, 10))
+        ctk.CTkLabel(password_row, text="Panel parolası", width=110, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(side="left")
+        self.password_label = ctk.CTkLabel(password_row, text="", anchor="w", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12))
+        self.password_label.pack(side="left", fill="x", expand=True)
+        self.password_button = _secondary_button(password_row, "Parola belirle", self._change_password, 150)
+        self.password_button.pack(side="right")
+
+        # Hatalı denemeler bu bilgisayardaki herkesi (doğru parolayı bileni de)
+        # bekletir; yerel yönetici beklemeyi buradan kaldırır.
+        lock_row = ctk.CTkFrame(card, fg_color="transparent")
+        lock_row.pack(fill="x", padx=26, pady=(0, 10))
+        ctk.CTkLabel(lock_row, text="Giriş kilidi", width=110, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(side="left")
+        ctk.CTkLabel(lock_row, text="Hatalı denemelerden sonraki beklemeyi kaldırır", anchor="w", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 11)).pack(side="left", fill="x", expand=True)
+        self.reset_lock_button = _secondary_button(lock_row, "Giriş kilidini sıfırla", self._reset_login_lock, 170)
+        self.reset_lock_button.pack(side="right")
+
+        buttons = ctk.CTkFrame(card, fg_color="transparent")
+        buttons.pack(fill="x", padx=26, pady=(8, 24), side="bottom")
+        self.toggle_button = _primary_button(buttons, "Paneli aç", self._toggle, 150)
+        self.toggle_button.pack(side="left")
+        _secondary_button(buttons, "Kapat", self.destroy, 100).pack(side="right")
+        self._render()
+
+    def _state(self) -> object:
+        return self.controller.state()  # type: ignore[attr-defined]
+
+    def _render(self) -> None:
+        state = self._state()
+        running = bool(getattr(state, "running", False))
+        enabled = bool(getattr(state, "enabled", False))
+        has_password = bool(getattr(state, "has_password", False))
+        port = int(getattr(state, "port", 0))
+        if running:
+            self.status_label.configure(text="●  Yerel panel AÇIK", text_color=SUCCESS)
+        elif enabled:
+            self.status_label.configure(text="▲  Yerel panel açık ayarlı ama çalışmıyor", text_color=WARNING_TEXT)
+        else:
+            self.status_label.configure(text="○  Yerel panel kapalı", text_color=INK)
+        self.detail_label.configure(text=str(getattr(state, "detail", "")))
+        self.address_label.configure(text=str(getattr(state, "url", None) or f"http://127.0.0.1:{port}"))
+        self.copy_button.configure(state="normal" if running else "disabled")
+        self.reset_lock_button.configure(state="normal" if running else "disabled")
+        if not self.port_var.get().strip():
+            self.port_var.set(str(port))
+        self.password_label.configure(text="●  Parola tanımlı" if has_password else "○  Parola tanımlı değil")
+        self.password_button.configure(text="Parolayı değiştir" if has_password else "Parola belirle")
+        self.toggle_button.configure(
+            text="Paneli kapat" if enabled else "Paneli aç",
+            state="normal" if (enabled or has_password) else "disabled",
+        )
+
+    def _changed(self) -> None:
+        self._render()
+        if self._on_change is not None:
+            self._on_change()
+
+    def _copy_address(self) -> None:
+        url = getattr(self._state(), "url", None)
+        if not url:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(str(url))
+
+    def _reset_login_lock(self) -> None:
+        if self.controller.reset_login_throttle():  # type: ignore[attr-defined]
+            messagebox.showinfo(
+                "Yerel panel",
+                "Panel giriş beklemeleri sıfırlandı; panele hemen giriş yapılabilir.",
+                parent=self,
+            )
+        else:
+            messagebox.showinfo("Yerel panel", "Panel çalışmıyor; sıfırlanacak giriş kilidi yok.", parent=self)
+
+    def _save_port(self) -> None:
+        text = self.port_var.get().strip()
+        try:
+            if not text.isdigit():
+                raise ValueError("Kapı numarası 1024–65535 arasında bir tam sayı olmalıdır.")
+            self.controller.set_port(int(text))  # type: ignore[attr-defined]
+        except (ValueError, RuntimeError) as exc:
+            messagebox.showerror("Yerel panel", str(exc), parent=self)
+            return
+        self.port_var.set("")
+        self._changed()
+
+    def _change_password(self) -> None:
+        dialog = PanelPasswordDialog(
+            self,
+            lambda password: self.controller.set_password(password, self._is_local_pin),  # type: ignore[attr-defined]
+            self.controller.suggest_password,  # type: ignore[attr-defined]
+        )
+        self.wait_window(dialog)
+        if dialog.saved:
+            messagebox.showinfo(
+                "Yerel panel",
+                "Panel parolası kaydedildi. Açık panel oturumları kapatıldı; panele yeni parolayla girilir.",
+                parent=self,
+            )
+            self._changed()
+
+    def _toggle(self) -> None:
+        target = not bool(getattr(self._state(), "enabled", False))
+        if target and not messagebox.askyesno(
+            "Yerel paneli aç",
+            "Yerel panel açılsın mı?\n\n"
+            "• Panel yalnız bu bilgisayarın tarayıcısından açılır; okul ağındaki başka cihazlar erişemez.\n"
+            "• Panel parolasını bilen kişi zil çalabilir, sesi durdurabilir, bugünü sessize alabilir ve sonraki zili erteleyebilir.\n"
+            "• Tören, tatbikat ve ikaz sesleri panelden çalınamaz.\n"
+            "• Kullanmadığınız dönemde paneli kapatın.",
+            parent=self,
+        ):
+            return
+        try:
+            self.controller.set_enabled(target)  # type: ignore[attr-defined]
+        except (ValueError, RuntimeError) as exc:
+            messagebox.showerror("Yerel panel", str(exc), parent=self)
+            return
+        self._changed()

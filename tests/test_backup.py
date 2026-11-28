@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -10,6 +13,7 @@ from unittest import mock
 
 from okul_zili.backup import BackupError, export_bundle, import_bundle
 from okul_zili.defaults import default_config
+from okul_zili.remote_access import FILE_NAME as REMOTE_ACCESS_FILE_NAME
 from tests.helpers import write_wave
 
 
@@ -113,6 +117,160 @@ class BackupTests(unittest.TestCase):
                 archive.writestr("manifest.json", json.dumps({"format": 1, "files": {}}))
             with self.assertRaises(BackupError):
                 import_bundle(bundle, Path(directory) / "hedef")
+
+
+class PanelSettingsExclusionTests(unittest.TestCase):
+    """Faz 10.4: ``uzak-erisim.json`` yedeğe girmez, geri yüklemeyle değişmez."""
+
+    PANEL_BYTES = b'{"schema_version": 1, "isaret": "bu-okulun-panel-ayari"}\n'
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.source_dir = self.root / "kaynak"
+        self.target_dir = self.root / "hedef"
+        self.config = default_config()
+        for relative in self.config.sounds.values():
+            write_wave(self.source_dir / relative)
+        self.bundle = self.root / "okul.okulzili"
+
+    def crafted_bundle(self, extra_name: str, data: bytes = b"SALDIRGAN") -> Path:
+        """Geçerli bir yedeğe, bildirimiyle birlikte ek bir dosya yerleştirir."""
+        export_bundle(self.config, self.source_dir, self.bundle)
+        crafted = self.root / "hazirlanmis.okulzili"
+        with zipfile.ZipFile(self.bundle, "r") as original:
+            manifest = json.loads(original.read("manifest.json"))
+            members = {
+                name: original.read(name)
+                for name in original.namelist()
+                if name != "manifest.json"
+            }
+        members[extra_name] = data
+        manifest["files"][extra_name] = hashlib.sha256(data).hexdigest()
+        with zipfile.ZipFile(crafted, "w") as archive:
+            for name, content in members.items():
+                archive.writestr(name, content)
+            archive.writestr("manifest.json", json.dumps(manifest))
+        return crafted
+
+    def test_file_name_matches_remote_access_module(self) -> None:
+        self.assertEqual("uzak-erisim.json", REMOTE_ACCESS_FILE_NAME)
+
+    def test_export_never_contains_panel_settings(self) -> None:
+        panel = self.source_dir / REMOTE_ACCESS_FILE_NAME
+        panel.write_bytes(self.PANEL_BYTES)
+        (self.source_dir / (REMOTE_ACCESS_FILE_NAME + ".bozuk-20261128-101500")).write_bytes(
+            self.PANEL_BYTES
+        )
+        export_bundle(self.config, self.source_dir, self.bundle)
+        with zipfile.ZipFile(self.bundle, "r") as archive:
+            names = archive.namelist()
+            manifest = json.loads(archive.read("manifest.json"))
+            payload = b"".join(archive.read(name) for name in names)
+        self.assertFalse([name for name in names if "uzak-erisim" in name.casefold()])
+        self.assertFalse([name for name in manifest["files"] if "uzak-erisim" in name.casefold()])
+        self.assertNotIn(b"bu-okulun-panel-ayari", payload)
+        self.assertEqual(self.PANEL_BYTES, panel.read_bytes())
+
+    def test_export_skips_panel_settings_even_if_listed_as_sound(self) -> None:
+        # Elle düzenlenmiş ayar ses yolunu panel dosyasına çevirse bile.
+        (self.source_dir / REMOTE_ACCESS_FILE_NAME).write_bytes(self.PANEL_BYTES)
+        for spelling in (
+            REMOTE_ACCESS_FILE_NAME,
+            "UZAK-ERISIM.JSON",
+            ".\\uzak-erisim.json",
+            "sesler/../uzak-erisim.json",
+            "uzak-erisim.json.",
+            "uzak-erisim.json ",
+        ):
+            with self.subTest(spelling=spelling):
+                sounds = dict(self.config.sounds)
+                sounds["ogretmen"] = spelling
+                config = dataclasses.replace(self.config, sounds=sounds)
+                export_bundle(config, self.source_dir, self.bundle)
+                with zipfile.ZipFile(self.bundle, "r") as archive:
+                    names = archive.namelist()
+                    payload = b"".join(archive.read(name) for name in names if name != "ayarlar.json")
+                self.assertFalse([name for name in names if "uzak-erisim" in name.casefold()])
+                self.assertNotIn(b"bu-okulun-panel-ayari", payload)
+
+    def test_import_does_not_create_panel_settings(self) -> None:
+        (self.source_dir / REMOTE_ACCESS_FILE_NAME).write_bytes(self.PANEL_BYTES)
+        export_bundle(self.config, self.source_dir, self.bundle)
+        import_bundle(self.bundle, self.target_dir)
+        self.assertTrue((self.target_dir / "sesler" / "ogretmen.wav").is_file())
+        self.assertFalse(
+            [item.name for item in self.target_dir.rglob("*") if "uzak-erisim" in item.name.casefold()]
+        )
+
+    def test_import_does_not_change_existing_panel_settings(self) -> None:
+        (self.source_dir / REMOTE_ACCESS_FILE_NAME).write_bytes(b'{"baska": "okul"}')
+        export_bundle(self.config, self.source_dir, self.bundle)
+        self.target_dir.mkdir()
+        panel = self.target_dir / REMOTE_ACCESS_FILE_NAME
+        panel.write_bytes(self.PANEL_BYTES)
+        stamp = panel.stat().st_mtime_ns
+        import_bundle(self.bundle, self.target_dir)
+        self.assertEqual(self.PANEL_BYTES, panel.read_bytes())
+        self.assertEqual(stamp, panel.stat().st_mtime_ns)
+
+    def test_crafted_bundle_cannot_plant_or_overwrite_panel_settings(self) -> None:
+        for name in (
+            "dosyalar/uzak-erisim.json",
+            "dosyalar/UZAK-ERISIM.JSON",
+            "dosyalar/Uzak-Erisim.json.",
+            "dosyalar/uzak-erisim.json ",
+            "dosyalar/uzak-erisim.json.abc.tmp",
+            "dosyalar/uzak-erisim.json/ic.wav",
+            "dosyalar/./uzak-erisim.json",
+            "uzak-erisim.json",
+        ):
+            for existing in (False, True):
+                with self.subTest(name=name, existing=existing):
+                    shutil.rmtree(self.target_dir, ignore_errors=True)
+                    self.target_dir.mkdir()
+                    panel = self.target_dir / REMOTE_ACCESS_FILE_NAME
+                    if existing:
+                        panel.write_bytes(self.PANEL_BYTES)
+                    crafted = self.crafted_bundle(name)
+                    committed: list[object] = []
+                    with self.assertRaises(BackupError):
+                        import_bundle(crafted, self.target_dir, commit=committed.append)
+                    self.assertEqual([], committed)
+                    if existing:
+                        self.assertEqual(self.PANEL_BYTES, panel.read_bytes())
+                    else:
+                        self.assertFalse(panel.exists())
+                    # Reddedilen yedek hiçbir şeyi değiştirmez.
+                    self.assertFalse((self.target_dir / "sesler").exists())
+
+    def test_crafted_bundle_with_other_file_still_imports(self) -> None:
+        # Denetim yalnız panel dosyasını hedefler; olağan ek dosya engellenmez.
+        crafted = self.crafted_bundle("dosyalar/sesler/ek-anons.wav", b"RIFF")
+        import_bundle(crafted, self.target_dir)
+        self.assertEqual(b"RIFF", (self.target_dir / "sesler" / "ek-anons.wav").read_bytes())
+
+    def test_import_refuses_alias_that_resolves_to_panel_settings(self) -> None:
+        # Ad denetimini aşan bir yazım (ör. 8.3 kısa adı) aynı dosyaya
+        # çözülürse ikinci savunma katmanı geri yüklemeyi durdurur.
+        self.target_dir.mkdir()
+        panel = self.target_dir / REMOTE_ACCESS_FILE_NAME
+        panel.write_bytes(self.PANEL_BYTES)
+        crafted = self.crafted_bundle("dosyalar/takma-ad.dat")
+        real_samefile = Path.samefile
+
+        def fake_samefile(first: Path, other: object) -> bool:
+            if first.name == "takma-ad.dat":
+                return True
+            return real_samefile(first, other)
+
+        (self.target_dir / "takma-ad.dat").write_bytes(b"ESKI")
+        with mock.patch.object(Path, "samefile", fake_samefile):
+            with self.assertRaises(BackupError):
+                import_bundle(crafted, self.target_dir)
+        self.assertEqual(self.PANEL_BYTES, panel.read_bytes())
+        self.assertEqual(b"ESKI", (self.target_dir / "takma-ad.dat").read_bytes())
 
 
 if __name__ == "__main__":

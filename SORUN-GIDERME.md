@@ -58,6 +58,28 @@ PIN'ler yalnız karma olarak saklanır; geri okunamaz. Tek yol profil dosyasın�
 
 Bu işlem zil programını, sesleri ve günlükleri etkilemez. PIN'in bir güvenlik sınırı değil caydırıcılık olduğunu unutmayın: veri dizinine yazabilen herkes aynı yolu kullanabilir; bilgisayarın kendi kullanıcı hesabı ve fiziksel erişimi asıl korumadır.
 
+## Yerel panel açılmıyor ("Kapı kullanımda")
+
+**Sistem kontrolü** sayfasında "Yerel panel başlatılamadı: Kapı 8765 kullanımda." yazıyorsa aynı kapıyı bilgisayardaki başka bir program kullanıyordur. Ziller bundan etkilenmez.
+
+1. Yönetici profiliyle **Yönetim → Yerel panel** bölümünü açın.
+2. **Kapı numarası** alanına 1024–65535 arasında başka bir sayı yazın (ör. 8766) ve **Kapıyı kaydet**e basın; panel yeni kapıda kendiliğinden başlar.
+3. Tarayıcıdaki yer imini yeni adresle (`http://127.0.0.1:<kapı>`) güncelleyin.
+
+Panel sayfası tarayıcıda hiç açılmıyorsa: üst çubukta **Yerel panel AÇIK** rozetinin durduğunu, adresi zil bilgisayarının kendi tarayıcısına yazdığınızı (bu sürümde başka cihazdan açılmaz) ve adresin `http://` ile başladığını (`https://` değil) denetleyin. "Panel ayar dosyası okunamadı" uyarısı çıktıysa panel güvenlik gereği kapatılmıştır; bozuk dosya veri dizininde `uzak-erisim.json.bozuk-<tarih>` adıyla durur. Parolayı yeniden belirleyip paneli yeniden açın.
+
+## Panel parolası unutuldu
+
+Panel parolası yalnız karma olarak saklanır; geri okunamaz. Zil bilgisayarında yönetici profiliyle **Yönetim → Yerel panel → Parolayı değiştir** ile yeni bir parola belirleyin (eski parola sorulmaz; yönetici PIN'i yeterlidir). Açık panel oturumları kapanır, panele yeni parolayla girilir. Giriş sayfası "Çok fazla hatalı deneme yapıldı" diyorsa aşağıdaki bölüme bakın.
+
+## Panel "Çok fazla hatalı deneme yapıldı" diyor, doğru parolayı kabul etmiyor
+
+Beşinci hatalı denemeden sonra panel her hatada daha uzun bekletir (en çok 5 dakika) ve bekleme sırasında doğru parolayı da denemeden reddeder; giriş sayfası kalan süreyi gösterir. Bekleme, bu bilgisayardan yapılan bütün denemeler için ortaktır. Son 24 saatte 20 hatalı deneme birikmişse (arada doğru giriş yapılmış olsa da) her yeni hatalı deneme bütün girişleri 5 dakika kilitler; giriş sayfası "panel girişi geçici olarak kapatıldı" der.
+
+1. Beklemeyi hemen kaldırmak için yönetici profiliyle **Yönetim → Yerel panel → Giriş kilidini sıfırla**ya basın.
+2. Uygulama penceresinde "Yerel panele art arda hatalı parola giriliyor" ya da "son 24 saatte çok sayıda hatalı giriş denemesi yapıldı" kritik uyarısı çıktıysa ve denemeleri siz yapmadıysanız paneli **Paneli kapat** ile kapatın, panel parolasını değiştirin ve **Olay günlüğü** sayfasında "Panel girişi" satırlarına bakın.
+3. Panel sayfası "Panel şu anda çok sayıda bağlantıyla meşgul" diyorsa birkaç saniye sonra yeniden deneyin; sürüyorsa paneli kapatıp açın. Ziller bunlardan etkilenmez.
+
 ## Pencere kayboldu
 
 1. Windows'ta görev çubuğundaki gizli simgeler okunu açın ve Okul Zili simgesine çift tıklayın.

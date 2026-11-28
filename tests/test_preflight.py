@@ -101,5 +101,38 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual("kritik", check.level)
 
 
+class PanelCheckTests(unittest.TestCase):
+    """Faz 10: yerel panelin sistem kontrolü satırı."""
+
+    def test_panel_line_mirrors_controller_state(self) -> None:
+        from okul_zili.panel_control import PanelState
+        from okul_zili.preflight import panel_check
+
+        cases = (
+            ("calisiyor", "iyi", True, "Yerel panel AÇIK: http://127.0.0.1:8765 — yalnız bu bilgisayardan erişilir."),
+            ("kapali", "iyi", False, "Yerel panel kapalı; uygulama hiçbir gelen bağlantıyı kabul etmiyor."),
+            ("baslatilamadi", "uyarı", False, "Yerel panel başlatılamadı: Kapı 8765 kullanımda."),
+            ("ayar_okunamadi", "kritik", False, "Yerel panel kapalı. Panel ayar dosyası okunamadı."),
+        )
+        for code, level, running, detail in cases:
+            with self.subTest(durum=code):
+                state = PanelState(code, level, running, enabled=running, has_password=running, port=8765, url=None, detail=detail)
+                check = panel_check(state)
+                self.assertEqual(("panel", level, "Yerel panel", detail), (check.key, check.level, check.title, check.detail))
+
+    def test_unknown_state_is_a_warning_not_a_crash(self) -> None:
+        from okul_zili.preflight import panel_check
+
+        for broken in (None, object(), type("D", (), {"level": "tamam", "detail": "x"})(), type("D", (), {"level": "iyi", "detail": ""})()):
+            with self.subTest(durum=repr(broken)):
+                check = panel_check(broken)
+                self.assertEqual("uyarı", check.level)
+                self.assertEqual("panel", check.key)
+
+    def test_preflight_module_does_not_import_the_server(self) -> None:
+        source = (Path(__file__).resolve().parents[1] / "src" / "okul_zili" / "preflight.py").read_text(encoding="utf-8")
+        self.assertNotIn("remote_panel", source)
+
+
 if __name__ == "__main__":
     unittest.main()

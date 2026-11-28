@@ -509,8 +509,9 @@ fiilen ölü kod) kaldırılması; yönetici oturumu için otomatik kilit süres
 **Kapsam:** PLAN.md Faz 3'teki iki madde ("yetkilendirilmiş yerel ağ web
 arayüzü", "tamamen çevrimdışı metinden sese anons") için ön değerlendirme.
 PLAN.md bu fazı "ayrı tehdit modeli, yetkilendirme ve lisans incelemesi"
-şartına bağlar; bu bölüm o incelemenin kaydıdır. **Faz 9 uygulandı
-(28.11.2026); Faz 10–12 henüz uygulanmadı.**
+şartına bağlar; bu bölüm o incelemenin kaydıdır. **Faz 9 ve Faz 10
+uygulandı (28.11.2026; Faz 10 çalışma ağacında, henüz commit edilmedi);
+Faz 11–12 henüz uygulanmadı.**
 
 **Yöntem:** 250 birim testi (Python 3.12, tamamı geçti, 68 sn). Dört
 denetçi mevcut kodu (ses, zamanlayıcı/durum, arayüz köprüsü/yetki,
@@ -643,26 +644,127 @@ koşulmadı.
 
 ### Faz 10 — Hizmet katmanı ve yalnız bu bilgisayarda panel
 
-- [ ] **10.1** Tk'siz `services.py`: zil çal, kayıtlı anons, durdur,
+**28.11.2026: beş madde uygulandı** (`faz-10-yerel-panel` dalı, Faz 9'un
+üzerine; dört iz: hizmet katmanı, panel ayarı/parolası, panel sunucusu,
+uygulama tümleşimi + belgeler). 364 → 595 test, tamamı geçiyor (Python
+3.12, Windows; 1 atlanan POSIX izin testi); kaynak koddan `--panel-kontrol`,
+`--arayuz-kontrol` ve `--gozetimsiz-kontrol` çıkış kodu 0. U2, U3 ve
+U4'ün ağ yarısı bu fazla kapandı.
+
+**28.11.2026, bağımsız inceleme turu** (güvenlik, eşzamanlılık, doğruluk;
+13 bulgu, hepsi yeniden üretildi ve kapatıldı; 595 → 627 test):
+
+- Günlük hız sınırı iki kovaya ayrıldı; denenmiş giriş ve çıkış sınırsız
+  yazılıyor (404/421 seli giriş izini bastıramıyor).
+- Tek adresten süren hatalı giriş ayrı kritik uyarı üretiyor (art arda 8.
+  hata, sonra her 12 hatada bir): 127.0.0.1'in üstel beklemesi genel
+  kilide hiç ulaşamıyordu. Belgelerdeki "5 dakika kilitler" cümlesi
+  gerçek davranışa göre düzeltildi.
+- Yerel yönetici penceresine "Giriş kilidini sıfırla" düğmesi.
+- Başlık bloğu için 3 sn süre (toplam 10 sn), bağlantı sınırında kısa 503.
+- Çift tıklama koruması yalnız zil ve ertelemede; "Sesi durdur" ve
+  susturma artık hiç yutulmuyor.
+- Panel parolasında kolay tahmin edilebilirlik denetimi (gömülü, çevrimdışı;
+  yaygın sözcük, okul adı, klavye/sayı dizisi, yineleme, yıl).
+- Oturum kuşağı: parola değişirken doğrulanmakta olan giriş oturum alamıyor.
+- Durdurmada bekleyen işleyiciler Windows'ta da ~0,5 sn içinde sonlanıyor.
+- Olay günlüğü sayfası `eylem` ve panel kayıtlarını Türkçe ve ayrıntılı
+  gösteriyor; günlüğe yazılan her olay adının etiketi testle denetleniyor
+  (önceden etiketsiz kalmış olaylar da tamamlandı).
+- `remote_panel.py`'de giden bağlantı açan çağrılar AST ile denetleniyor;
+  tek istisna öz-testin geri döngü bağlantısı (`_loopback_connect`).
+
+**28.11.2026, son yeniden denetim** (4 bulgu, hepsi yeniden üretildi ve
+kapatıldı; 627 → 642 test, tam takım iki kez geçti):
+
+- Giriş uyarıları adres döndürerek atlatılıyordu (127.0.0.0/8 içinde adres
+  değiştirip 6 sn tempoyla günde ~14.000 uyarısız tahmin). Geri döngü
+  adresleri artık tek deneme anahtarıdır (`throttle_key`); ayrıca adresten
+  bağımsız, başarılı girişle sıfırlanmayan 24 saatlik sayaç eklendi: 20.
+  hatada kritik uyarı, sonraki her hatada 5 dk kilit (en çok ~12
+  tahmin/saat). Aynı senaryo artık 915 sn'de 150 değil 14 deneme yapabiliyor.
+- Okuma süresi (3 sn) gövdeyi de kapsıyor ve POST gövdesi ucuz
+  denetimlerden (uzunluk, yol, içerik türü, kaynak, oturum çerezi) sonra
+  okunuyor: başlığı tamam, gövdesi gelmeyen 16 bağlantı yuvaları 10 sn
+  değil 3 sn tutuyor.
+- Günlükte üçüncü kova: oturum içi ret (`panel_ses_reddi`) oturumsuz
+  "bekle" seliyle bastırılamıyor.
+- Parola eleği: rakam/simgeli yazım (`p@ssw0rd`), sütun/çapraz klavye
+  yürüyüşleri, üçlü diziler ve parola içi yineleme de reddediliyor. Elek
+  sözlük değildir; "Öner" düğmesinin öne çıkarılması kararı proje sahibinde.
+
+Bilerek YAPILMAYANLAR ve açık kalanlar:
+
+- Yerel ağa açma, IP izin listesi, arayüz seçimi, güvenlik duvarı kuralı,
+  risk onayı, "tüm oturumları kapat" düğmesi, son uzak eylem satırı ve
+  tepsi bildirimi: Faz 11. Panel yalnız `127.0.0.1`'i dinler;
+  `remote_access.ALLOWED_BIND_HOSTS` Faz 11'in genişleteceği tek noktadır.
+- Ayrı denetim izi dosyası ve adres maskeleme (11.6), yayın kapısı (11.7):
+  yok. Panel eylemleri mevcut `okul-zili.jsonl` günlüğüne `eylem` kaydı
+  olarak yazılıyor.
+- Metinden sese anons: Faz 12, dokunulmadı.
+- README, SECURITY.md, SAHA-KABUL.md ve okulapp.org site metinlerindeki
+  "ağa yalnız üç istisnayla çıkar" cümlesi GÜNCELLENMEDİ (11.8); kanonik
+  tanım MIMARI.md "Ağ kullanımı" ve CLAUDE.md'dedir. Yayından önce
+  eşitlenmeli.
+- Paketli (PyInstaller) exe derlenmedi: `build.ps1` zincirindeki
+  `--panel-kontrol` adımı ve paket içi varlık yolu (`assets/panel`) ilk
+  derlemede doğrulanacak. Linux `.deb` doğrulama betiğine
+  (`verify-linux-install.sh`) ve `verify-windows-install.ps1`'e
+  `--panel-kontrol` eklenmedi.
+- Python 3.10/3.11 ve Linux'ta koşulmadı (bu makinede yalnız 3.12/Windows);
+  CI doğrulayacak. Linux'ta `SO_REUSEADDR` yolu ve 0o600 izni CI'da.
+- Yeni pencereler (`PanelSettingsDialog`, `PanelPasswordDialog`) yalnız
+  gizli pencereli duman testiyle denendi; gerçek ekranda görsel kabul ve
+  tarayıcıdan uçtan uca kullanım proje sahibinde.
+- İnceleme kararı bekleyen: "Seçili sesi dinle" ve kurulum ses testi
+  tören/tatbikat sesini onay penceresi göstermeden `confirmed=True` ile
+  çalıyor (görünür davranış değişmesin diye); U3'ün yerel yarısını tam
+  kapatmak için bu iki çağrıya onay eklenebilir.
+- Önceden var olan, kapsam dışı: hazırlanmış bir yedek içe aktarımda veri
+  dizinindeki diğer korunan dosyaları (`profiller.json`,
+  `giris-denemeleri.json`, `calisma-durumu.json`) ezebilir; yalnız
+  `uzak-erisim.json` için kapatıldı. Genelleme küçük bir iş, karar proje
+  sahibinde.
+- Bilinen sınırlar (MIMARI'de yazılı): panel girişi ve bağlantı yuvaları
+  yerel hizmet reddine açık (ortak sayacı besleyen yerel süreç doğru
+  parolayı bileni de bekletir, günde 20 hatadan sonra her denemesiyle
+  girişleri 5 dk kilitler; 16 bağlantıyı 3 sn'de bir yenileyen süreç
+  sayfayı kilitler) — zil motoru etkilenmez, kritik uyarı ve "Giriş
+  kilidini sıfırla" vardır. Günde 20'den az hatalı deneme kritik uyarı
+  üretmez (yalnız günlükte görünür). Çerez kapıya göre ayrılmıyor;
+  bağlantı şifresiz.
+- **Faz 11'den önce ele alınacak (inceleme notu):** adres başı bağlantı
+  sınırı; giriş beklemesinin yalnız adrese bağlı olması (NAT/ortak adres
+  arkasında bir kişi herkesi bekletir — ek etken ya da daha düşük tavan);
+  24 saatlik sınırın (20 hata → her hatada genel kilit) ağda bir kişinin
+  herkesi kilitlemesine izin vermesi;
+  parola denetim listesinin ağ erişimine göre yeniden değerlendirilmesi.
+- Yeni "Giriş kilidi" satırı ve parola penceresindeki yeni ipucu metni
+  yalnız gizli pencereli duman testiyle denendi (düğmeler pencereye
+  sığıyor); görsel kabul proje sahibinde.
+
+- [x] **10.1** Tk'siz `services.py`: zil çal, kayıtlı anons, durdur,
   sustur, ertele, durum anlık görüntüsü. Rol çağırandan gelir
   (`auth.is_action_allowed`), pencere açılmaz; `app.py` aynı katmanı
   kullanır. Çalınabilir sesler sabit izin listesinden seçilir (U3).
-- [ ] **10.2** `test_permissions` hizmet katmanını da denetler (U12).
-- [ ] **10.3** `remote_panel.py` (dördüncü bilinçli ağ istisnası, **gelen**
+- [x] **10.2** `test_permissions` hizmet katmanını da denetler (U12).
+- [x] **10.3** `remote_panel.py` (dördüncü bilinçli ağ istisnası, **gelen**
   bağlantı, varsayılan kapalı, tembel import): `ThreadingHTTPServer`,
   yalnız `127.0.0.1`. İstek zaman aşımı, 8 KB gövde sınırı, bağlantı
   sınırı, yalnız GET/POST, `Host`/`Origin` denetimi, oturuma bağlı
   belirteç, bellekte tutulan kısa ömürlü oturum (tekdüze saatle),
   `HttpOnly` + `SameSite=Strict` çerez, tüm çıktıda HTML kaçışı ve içerik
   güvenlik politikası, dış kaynak yok, günlük yolu ezilmiş.
-- [ ] **10.4** `uzak-erisim.json` (kendi şema sürümü, yedeğe girmez,
+- [x] **10.4** `uzak-erisim.json` (kendi şema sürümü, yedeğe girmez,
   okunamıyorsa panel kapalı) ve ayrı panel parolası (en az 10 karakter,
   PBKDF2, ayrı dosya), IP başına + genel deneme sınırı, aynı anda tek
   doğrulama.
-- [ ] **10.5** Testler: panel kapalıyken `http.server` yüklenmemiş ve
+- [x] **10.5** Testler: panel kapalıyken `http.server` yüklenmemiş ve
   dinleyen kapı yok; `Host`/CSRF/oturum/sınırlar; kapı çakışması;
   yedekte panel ayarı yok. `--panel-kontrol` öz-testi `build.ps1`
-  zincirine eklenir.
+  zincirine eklenir. (Zincir adımı yazıldı ve PowerShell 5.1 ayrıştırıcısından
+  geçti; paketli exe üzerinde ilk derlemede koşacak.)
 
 ### Faz 11 — Yerel ağa açma
 
