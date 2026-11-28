@@ -56,6 +56,38 @@ def _ar_member(name: str, data: bytes) -> bytes:
     return header + data + (b"\n" if len(data) % 2 else b"")
 
 
+def collect_package_sources(package_root: Path) -> list[tuple[Path, str]]:
+    """Paket ağacındaki tüm dosyaları (alt paketler ve veri dosyaları dahil) listeler.
+
+    Dönen çiftler (kaynak dosya, paket köküne göre POSIX yolu) biçimindedir.
+    build-deb.sh ağacı `cp -R` ile kopyalar; burada yalnız üst düzey `*.py`
+    ya da yalnız `*.py` + `assets/` alınırsa alt paketler ve alt paketlere
+    konan veri dosyaları .deb'e girmez, iki üretim yolu ayrışır (U11).
+    Yalnız `__pycache__` dizinleri ve derlenmiş `*.pyc` / `*.pyo` dosyaları
+    dışarıda kalır; her dosya tam bir kez listelenir.
+    """
+    collected: list[tuple[Path, str]] = []
+    for source in package_root.rglob("*"):
+        relative = source.relative_to(package_root)
+        if "__pycache__" in relative.parts or source.suffix in (".pyc", ".pyo") or not source.is_file():
+            continue
+        collected.append((source, relative.as_posix()))
+    collected.sort(key=lambda item: item[1])
+    return collected
+
+
+def package_data_entries(package_root: Path) -> list[tuple[Path | None, str, int, bytes | None]]:
+    """okul_zili paket ağacının data.tar girişlerini üretir.
+
+    Arşiv adı paket köküne göre GÖRELİ yoldan kurulur; yalnız dosya adı
+    kullanılırsa alt paketlerin `__init__.py` dosyaları üst düzeydekini ezer.
+    """
+    return [
+        (source, f"./usr/lib/python3/dist-packages/okul_zili/{relative}", 0o644, None)
+        for source, relative in collect_package_sources(package_root)
+    ]
+
+
 def build(project_root: Path, output: Path) -> None:
     package_dir = project_root / "packaging" / "linux"
     control_entries: list[tuple[Path | None, str, int, bytes | None]] = [
@@ -63,13 +95,11 @@ def build(project_root: Path, output: Path) -> None:
         (package_dir / "postinst", "./postinst", 0o755, None),
         (package_dir / "prerm", "./prerm", 0o755, None),
     ]
-    data_entries: list[tuple[Path | None, str, int, bytes | None]] = []
-    for source in sorted((project_root / "src" / "okul_zili").glob("*.py")):
-        data_entries.append((source, f"./usr/lib/python3/dist-packages/okul_zili/{source.name}", 0o644, None))
-    asset_root = project_root / "src" / "okul_zili" / "assets"
-    for source in sorted(item for item in asset_root.rglob("*") if item.is_file()):
-        relative = source.relative_to(asset_root).as_posix()
-        data_entries.append((source, f"./usr/lib/python3/dist-packages/okul_zili/assets/{relative}", 0o644, None))
+    # Paket ağacı (modüller, alt paketler, assets/ ve diğer veri dosyaları)
+    # tek yerden toplanır; ayrı bir assets döngüsü çift giriş üretirdi.
+    data_entries: list[tuple[Path | None, str, int, bytes | None]] = list(
+        package_data_entries(project_root / "src" / "okul_zili")
+    )
     for source in sorted((project_root / "src" / "pystray").rglob("*.py")):
         relative = source.relative_to(project_root / "src")
         data_entries.append((source, f"./usr/lib/python3/dist-packages/{relative.as_posix()}", 0o644, None))
@@ -120,6 +150,17 @@ def build(project_root: Path, output: Path) -> None:
             (project_root / "tools" / "analyze_pilot_log.py", "./usr/share/okul-zili/tools/analyze_pilot_log.py", 0o755, None),
         ]
     )
+
+    # Aynı üye iki kez yazılırsa tar ve md5sums çift satır taşır; paket
+    # üretilmeden durulur.
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for _source, name, _mode, _inline in data_entries:
+        if name in seen:
+            duplicates.append(name)
+        seen.add(name)
+    if duplicates:
+        raise ValueError("Pakette yinelenen dosya yolu: " + ", ".join(sorted(set(duplicates))))
 
     # dpkg araçlarının beklediği md5sums ve Installed-Size alanları (8.1).
     md5_lines: list[str] = []

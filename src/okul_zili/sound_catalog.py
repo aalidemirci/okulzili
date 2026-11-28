@@ -3,13 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 import urllib.parse
 import urllib.request
-import wave
 
-from .audio import validate_wave
+from .audio import convert_to_pcm16_wave, validate_wave
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,8 +62,20 @@ SOUND_DEFINITIONS: tuple[SoundDefinition, ...] = (
 SOUND_BY_ID = {item.sound_id: item for item in SOUND_DEFINITIONS}
 
 
-def import_audio_file(source: Path, destination: Path) -> None:
-    """WAV dosyasını kopyalar; MP3/FLAC/OGG dosyasını PCM WAV'a dönüştürür."""
+def import_audio_file(
+    source: Path, destination: Path, *, max_duration_seconds: float | None = None
+) -> None:
+    """16 bit PCM WAV dosyasını kopyalar; diğer her şeyi 16 bit PCM WAV'a dönüştürür.
+
+    ``max_duration_seconds`` verilmezse zil/tören sınırı
+    (``audio.MAX_WAVE_DURATION_SECONDS``) uygulanır; teneffüs müziği yuvaları
+    için çağıran daha geniş sınırı (``audio.MAX_MUSIC_DURATION_SECONDS``) geçirir.
+
+    Geçerli RIFF olsa da 16 bit olmayan (8/24/32 bit), kanal/örnekleme hızı
+    sınır dışı ya da başlığı tutarsız WAV aynen kopyalanmaz; MP3/FLAC/OGG ile
+    aynı dönüştürme yoluna girer (U8). Dönüştürücü yoksa ya da sonuç yine
+    kurallara uymuyorsa ``ValueError`` ile reddedilir; mevcut hedef dosya korunur.
+    """
     destination.parent.mkdir(parents=True, exist_ok=True)
     suffix = source.suffix.casefold()
     if suffix not in {".wav", ".mp3", ".flac", ".ogg"}:
@@ -76,8 +86,9 @@ def import_audio_file(source: Path, destination: Path) -> None:
         suffix=".wav", prefix=f".{destination.stem}-", dir=destination.parent, delete=False
     ) as temporary:
         converted_path = Path(temporary.name)
+    wave_problem = ""
     if suffix == ".wav":
-        valid, detail = validate_wave(source)
+        valid, detail = validate_wave(source, max_duration_seconds=max_duration_seconds)
         if valid:
             try:
                 shutil.copy2(source, converted_path)
@@ -86,33 +97,16 @@ def import_audio_file(source: Path, destination: Path) -> None:
                 converted_path.unlink(missing_ok=True)
                 raise
             return
+        # 16 bit PCM olmayan ya da tutarsız WAV: aynen kopyalanmaz, dönüştürülür.
+        wave_problem = f"{detail} "
     try:
-        try:
-            import miniaudio
-        except ImportError:
-            converter = shutil.which("ffmpeg")
-            if not converter:
-                raise ValueError("Bu ses biçimini dönüştürmek için miniaudio veya ffmpeg kurulu değil.")
-            completed = subprocess.run(
-                [converter, "-nostdin", "-v", "error", "-y", "-i", str(source), "-acodec", "pcm_s16le", str(converted_path)],
-                capture_output=True,
-                text=True,
-                timeout=90,
-                check=False,
-            )
-            if completed.returncode:
-                raise ValueError(completed.stderr.strip() or "ffmpeg dönüştürme hatası")
-        else:
-            decoded = miniaudio.decode_file(str(source), output_format=miniaudio.SampleFormat.SIGNED16)
-            with wave.open(str(converted_path), "wb") as target:
-                target.setnchannels(decoded.nchannels)
-                target.setsampwidth(2)
-                target.setframerate(decoded.sample_rate)
-                target.writeframes(decoded.samples.tobytes())
+        convert_to_pcm16_wave(source, converted_path)
     except Exception as exc:
         converted_path.unlink(missing_ok=True)
-        raise ValueError(f"Ses dosyası iç çalma biçimine dönüştürülemedi: {exc}") from exc
-    valid, detail = validate_wave(converted_path)
+        raise ValueError(
+            f"{wave_problem}Ses dosyası iç çalma biçimine (16 bit PCM WAV) dönüştürülemedi: {exc}"
+        ) from exc
+    valid, detail = validate_wave(converted_path, max_duration_seconds=max_duration_seconds)
     if not valid:
         converted_path.unlink(missing_ok=True)
         raise ValueError(f"Dönüştürülen ses doğrulanamadı: {detail}")

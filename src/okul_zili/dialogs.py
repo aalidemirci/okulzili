@@ -826,8 +826,10 @@ class LoginDialog(SafeModalToplevel):
 
     def _login(self) -> None:
         role = self.role_var.get()
+        pin = self.pin_var.get()
         if self.throttle is not None:
-            wait = self.throttle.wait_seconds(role)
+            # Bekleme denetimi, doğrulama ve sonucun kaydı tek atomik adımdır (U1).
+            verified, wait = self.throttle.attempt(role, lambda: self.auth.verify(role, pin))
             if wait > 0:
                 messagebox.showwarning(
                     "Bekleme süresi",
@@ -835,14 +837,12 @@ class LoginDialog(SafeModalToplevel):
                     parent=self,
                 )
                 return
-        if not self.auth.verify(role, self.pin_var.get()):
-            if self.throttle is not None:
-                self.throttle.register_failure(role)
+        else:
+            verified = self.auth.verify(role, pin)
+        if not verified:
             messagebox.showerror("Giriş başarısız", "Profil veya PIN yanlış.", parent=self)
             self.pin_var.set("")
             return
-        if self.throttle is not None:
-            self.throttle.register_success(role)
         self.result = role
         self.destroy()
 

@@ -71,7 +71,9 @@ class PermissionGuardTests(unittest.TestCase):
 
     def test_tray_stop_audio_is_dispatched_to_the_main_thread(self) -> None:
         # Yetki iletisi bir Tk penceresidir; tepsi iş parçacığından doğrudan
-        # çağrılamaz. Tüm tepsi geri çağrıları root.after ile aktarılır.
+        # çağrılamaz. Tüm tepsi geri çağrıları _post_to_ui ile arayüz iş
+        # parçacığına aktarılır (9.7: root.after ana döngü dönmezken başka iş
+        # parçacığından çağrılamaz).
         init = _method(self.tree, "OkulZiliApp", "__init__")
         for node in ast.walk(init):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "TrayController":
@@ -80,7 +82,7 @@ class PermissionGuardTests(unittest.TestCase):
                         self.assertIsInstance(keyword.value, ast.Lambda)
                         body = keyword.value.body
                         self.assertIsInstance(body, ast.Call)
-                        self.assertEqual("after", body.func.attr)  # type: ignore[union-attr]
+                        self.assertEqual("_post_to_ui", body.func.attr)  # type: ignore[union-attr]
                 return
         self.fail("TrayController kurulumu bulunamadı.")
 

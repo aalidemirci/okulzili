@@ -15,7 +15,8 @@ import subprocess
 import tempfile
 import threading
 import time as time_module
-from typing import Iterable
+from typing import Callable, Iterable
+import uuid
 import wave
 import ctypes
 from ctypes import wintypes
@@ -64,24 +65,205 @@ def fallback_wave_bytes(duration_ms: int = 700, frequency: int = 880) -> bytes:
     return buffer.getvalue()
 
 
-def validate_wave(path: Path) -> tuple[bool, str]:
+# İçe aktarmada/ön denetimde kabul edilen en uzun zil-tören sesi: paketteki en
+# uzun kayıt ~182 sn (10 Kasım akışı); 15 dakika tören kayıtlarına bol pay
+# bırakır (U8). Bu sınır YENİ yüklenen dosyalar içindir; veri klasöründe
+# önceden duran daha uzun kayıt çalma anında reddedilmez (bkz. validate_wave).
+MAX_WAVE_DURATION_SECONDS = 15 * 60
+# Teneffüs müziği yuvaları için ayrı, daha geniş sınır: müzik zaten sıradaki
+# zilden önce kesilir, uzun bir parça/derleme olağandır.
+MAX_MUSIC_DURATION_SECONDS = 60 * 60
+MIN_WAVE_SAMPLE_RATE = 8_000
+MAX_WAVE_SAMPLE_RATE = 48_000
+PLAYBACK_TIMEOUT_MARGIN_SECONDS = 15.0
+# Çalma anının mutlak üst sınırı. Zaman aşımı dosyadaki GERÇEK veri süresinden
+# türetilir (yanıltıcı başlık süreyi şişiremez) ve her durumda bu tavanla
+# sınırlanır (U14); hiçbir çalma çalma kilidini bundan uzun tutamaz. İçe aktarma
+# sınırından bilerek geniştir: eski sürümlerden kalan 15 dakikadan uzun kayıt
+# zil saatinde yedek bipe düşmeden baştan sona çalabilsin.
+MAX_PLAYBACK_SECONDS = 2 * 60 * 60
+PLAYBACK_TIMEOUT_CAP_SECONDS = MAX_PLAYBACK_SECONDS + PLAYBACK_TIMEOUT_MARGIN_SECONDS
+# Ölçeklenmiş ses kopyaları bu süreden sonra önbellekten temizlenir.
+VOLUME_CACHE_MAX_AGE_DAYS = 30
+
+
+@dataclass(frozen=True, slots=True)
+class WaveInfo:
+    """Bir WAV dosyasının başlık bilgisi ile dosyada gerçekten bulunan veri."""
+
+    channels: int
+    sample_width: int
+    sample_rate: int
+    header_frames: int
+    actual_frames: int
+
+    @property
+    def duration_seconds(self) -> float:
+        """Başlığa değil, dosyada gerçekten bulunan kare sayısına göre süre."""
+        return self.actual_frames / self.sample_rate if self.sample_rate > 0 else 0.0
+
+
+def _data_chunk_span(path: Path) -> tuple[int, int] | None:
+    """``data`` parçasının dosyadaki başlangıcını ve başlıkta beyan edilen boyutunu bulur."""
+    with path.open("rb") as stream:
+        head = stream.read(12)
+        if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+            return None
+        while True:
+            chunk_head = stream.read(8)
+            if len(chunk_head) < 8:
+                return None
+            size = struct.unpack("<I", chunk_head[4:])[0]
+            if chunk_head[:4] == b"data":
+                return stream.tell(), size
+            stream.seek(size + (size & 1), os.SEEK_CUR)
+
+
+def inspect_wave(path: Path) -> WaveInfo:
+    """WAV başlığını okur ve gerçek veri boyutunu dosya boyutundan hesaplar.
+
+    Çözümlenemeyen dosyada ``wave.Error``/``EOFError``/``OSError`` yükseltir.
+    """
+    with wave.open(str(path), "rb") as source:
+        channels = source.getnchannels()
+        sample_width = source.getsampwidth()
+        sample_rate = source.getframerate()
+        header_frames = source.getnframes()
+        compression = source.getcomptype()
+    if compression != "NONE":
+        raise wave.Error(f"unknown format: {compression}")
+    block_align = channels * sample_width
+    actual_frames = header_frames
+    span = _data_chunk_span(path)
+    if span is not None and block_align > 0:
+        offset, declared = span
+        available = max(0, min(declared, path.stat().st_size - offset))
+        actual_frames = min(header_frames, available // block_align)
+    return WaveInfo(channels, sample_width, sample_rate, header_frames, actual_frames)
+
+
+def _format_duration(seconds: float) -> str:
+    minutes, rest = divmod(int(round(seconds)), 60)
+    return f"{minutes} dk {rest} sn" if minutes else f"{rest} sn"
+
+
+def validate_wave(
+    path: Path,
+    *,
+    strict: bool = True,
+    max_duration_seconds: float | None = None,
+) -> tuple[bool, str]:
+    """Ses dosyasının kullanılabilir olup olmadığını Türkçe gerekçesiyle bildirir.
+
+    ``strict=True`` (varsayılan; içe aktarma, ön denetim, paket denetimi):
+    sıkıştırılmamış PCM, 16 bit, 1–2 kanal, 8–48 kHz, en çok
+    ``MAX_WAVE_DURATION_SECONDS`` ve başlıktaki kare sayısı dosyadaki veriyle
+    tutarlı olmalıdır (U8).
+
+    ``strict=False`` (yalnız çalma anı): eski sürümlerden veri klasöründe
+    kalmış 8/24/32 bit, sonu kırpılmış ya da 15 dakikadan uzun dosyalar
+    önceden olduğu gibi çalınabilsin diye örnek genişliği, kanal, örnekleme
+    hızı, başlık tutarlılığı ve azami süre aranmaz; yalnız dosyanın boş/bozuk
+    olmadığı denetlenir. Çalma süresini ``PLAYBACK_TIMEOUT_CAP_SECONDS`` sınırlar.
+
+    ``max_duration_seconds`` verilirse süre sınırı odur (ör. teneffüs müziği
+    için ``MAX_MUSIC_DURATION_SECONDS``); sıkı olmayan kipte de uygulanır.
+    """
     if not path.is_file():
         return False, "Ses dosyası bulunamadı."
     if not os.access(path, os.R_OK):
         return False, "Ses dosyası okunamıyor."
     try:
-        with wave.open(str(path), "rb") as source:
-            if source.getnframes() <= 0 or source.getframerate() <= 0:
-                return False, "Ses dosyası boş veya bozuk."
-    except (wave.Error, EOFError, OSError) as exc:
+        info = inspect_wave(path)
+    except wave.Error as exc:
+        if str(exc).startswith("unknown format"):
+            code = str(exc).partition(":")[2].strip() or "bilinmeyen"
+            return False, (
+                "Ses dosyası sıkıştırılmamış PCM WAV değil "
+                f"(biçim kodu: {code}); yalnızca 16 bit PCM WAV desteklenir."
+            )
         return False, f"Ses dosyası çözümlenemedi: {exc}"
+    except (EOFError, OSError, struct.error) as exc:
+        return False, f"Ses dosyası çözümlenemedi: {exc}"
+    if info.header_frames <= 0 or info.sample_rate <= 0 or info.actual_frames <= 0:
+        return False, "Ses dosyası boş veya bozuk."
+    if strict:
+        if info.sample_width != 2:
+            return False, (
+                f"Ses dosyası {info.sample_width * 8} bit; yalnızca 16 bit PCM WAV "
+                "desteklenir. Dosyayı Sesler sayfasından yeniden yükleyin."
+            )
+        if info.channels not in (1, 2):
+            return False, (
+                f"Ses dosyası {info.channels} kanallı; yalnızca tek (mono) veya "
+                "çift (stereo) kanal desteklenir."
+            )
+        if not MIN_WAVE_SAMPLE_RATE <= info.sample_rate <= MAX_WAVE_SAMPLE_RATE:
+            return False, (
+                f"Ses dosyasının örnekleme hızı {info.sample_rate} Hz; "
+                f"{MIN_WAVE_SAMPLE_RATE}–{MAX_WAVE_SAMPLE_RATE} Hz arasında olmalıdır."
+            )
+        if info.actual_frames < info.header_frames:
+            return False, (
+                "Ses dosyası eksik veya başlığı bozuk: başlık "
+                f"{info.header_frames} kare bildiriyor, dosyada {info.actual_frames} kare var."
+            )
+    limit = max_duration_seconds
+    if limit is None and strict:
+        limit = MAX_WAVE_DURATION_SECONDS
+    if limit is not None and info.duration_seconds > limit:
+        return False, (
+            f"Ses dosyası çok uzun ({_format_duration(info.duration_seconds)}); "
+            f"en çok {int(limit // 60)} dakika olabilir."
+        )
     return True, "Ses dosyası kullanılabilir."
 
 
-PLAYBACK_TIMEOUT_MARGIN_SECONDS = 15.0
-PLAYBACK_TIMEOUT_CAP_SECONDS = 600.0
-# Ölçeklenmiş ses kopyaları bu süreden sonra önbellekten temizlenir.
-VOLUME_CACHE_MAX_AGE_DAYS = 30
+def convert_to_pcm16_wave(source: Path, target: Path) -> None:
+    """Ses dosyasını (MP3/FLAC/OGG ya da 16 bit olmayan WAV) PCM16 WAV'a çevirir.
+
+    Windows paketinde miniaudio, Linux paketinde ffmpeg bulunur; ikisi de
+    yoksa ya da dönüştürme başarısızsa ``AudioError`` yükseltir. İki yol da
+    aynı çıktıyı üretir: 44,1 kHz, çift kanal, 16 bit (miniaudio varsayılanı;
+    ffmpeg yolunda ``-ar 44100 -ac 2``). Böylece 96 kHz ya da çok kanallı
+    kaynak Pardus paketinde de sıkı denetimden geçer.
+    """
+    try:
+        import miniaudio
+    except ImportError:
+        converter = shutil.which("ffmpeg")
+        if not converter:
+            raise AudioError(
+                "Bu ses biçimini dönüştürmek için miniaudio veya ffmpeg kurulu değil."
+            ) from None
+        try:
+            completed = subprocess.run(
+                [
+                    converter, "-nostdin", "-v", "error", "-y", "-i", str(source),
+                    "-f", "wav", "-acodec", "pcm_s16le",
+                    "-ar", "44100", "-ac", "2", str(target),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=90,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise AudioError(f"ffmpeg çalıştırılamadı: {exc}") from exc
+        if completed.returncode:
+            raise AudioError(completed.stderr.strip() or "ffmpeg dönüştürme hatası")
+        return
+    try:
+        decoded = miniaudio.decode_file(
+            str(source), output_format=miniaudio.SampleFormat.SIGNED16
+        )
+        with wave.open(str(target), "wb") as output:
+            output.setnchannels(decoded.nchannels)
+            output.setsampwidth(2)
+            output.setframerate(decoded.sample_rate)
+            output.writeframes(decoded.samples.tobytes())
+    except Exception as exc:
+        raise AudioError(f"Ses çözümlenemedi: {exc}") from exc
 
 
 def scale_pcm16(samples: array, factor: float) -> array:
@@ -96,19 +278,24 @@ def scale_pcm16(samples: array, factor: float) -> array:
 
 
 def playback_timeout_seconds(path: Path) -> float:
-    """Çalma zaman aşımını dosya süresinden türetir.
+    """Çalma zaman aşımını dosyanın gerçek süresinden türetir.
 
-    Sabit bir tavan, uzun tören/ikaz kayıtlarını (ör. AFAD ~180 sn) ortadan
-    keser; bu yüzden süre + pay kullanılır, süre okunamazsa üst sınır döner.
+    Kısa sabit bir tavan, uzun tören/ikaz kayıtlarını (ör. AFAD ~180 sn) ortadan
+    keser; bu yüzden süre + pay kullanılır. Süre başlıktaki kare sayısından
+    değil dosyadaki gerçek veri boyutundan hesaplanır ve her durumda
+    ``PLAYBACK_TIMEOUT_CAP_SECONDS`` ile sınırlanır (U14); süre okunamazsa
+    tavan döner.
     """
     try:
-        with wave.open(str(path), "rb") as source:
-            rate = source.getframerate()
-            if rate > 0:
-                return source.getnframes() / rate + PLAYBACK_TIMEOUT_MARGIN_SECONDS
-    except (wave.Error, EOFError, OSError):
-        pass
-    return PLAYBACK_TIMEOUT_CAP_SECONDS
+        info = inspect_wave(path)
+    except (wave.Error, EOFError, OSError, struct.error):
+        return PLAYBACK_TIMEOUT_CAP_SECONDS
+    if info.sample_rate <= 0:
+        return PLAYBACK_TIMEOUT_CAP_SECONDS
+    return min(
+        PLAYBACK_TIMEOUT_CAP_SECONDS,
+        info.duration_seconds + PLAYBACK_TIMEOUT_MARGIN_SECONDS,
+    )
 
 
 class PlatformAudioBackend(AudioBackend):
@@ -256,8 +443,12 @@ class PlatformAudioBackend(AudioBackend):
             channels = source.getnchannels()
             sample_width = source.getsampwidth()
             sample_rate = source.getframerate()
-            frame_count = source.getnframes()
-            data = source.readframes(frame_count)
+            # Başlıktaki kare sayısına güvenilmez: yanıltıcı bir başlık hem dev
+            # bir okuma isteğine hem de saatlerce süren zaman aşımına yol açar.
+            block_align = max(1, channels * sample_width)
+            available_frames = path.stat().st_size // block_align
+            data = source.readframes(min(source.getnframes(), available_frames))
+            frame_count = len(data) // block_align
         self._play_windows_pcm(
             data,
             device_id,
@@ -356,7 +547,9 @@ class PlatformAudioBackend(AudioBackend):
             )
             if result != 0:
                 raise AudioError(f"Ses başlatılamadı (kod {result}).")
-            deadline = time_module.monotonic() + max(5.0, frame_count / sample_rate + 5.0)
+            deadline = time_module.monotonic() + min(
+                PLAYBACK_TIMEOUT_CAP_SECONDS, max(5.0, frame_count / sample_rate + 5.0)
+            )
             while not header.dwFlags & 0x00000001:
                 if self._stop_requested.is_set():
                     winmm.waveOutReset(handle)
@@ -378,7 +571,8 @@ class PlatformAudioBackend(AudioBackend):
     def play_file(self, path: Path, device_id: str) -> None:
         if not self.is_device_available(device_id):
             raise AudioError("Seçili ses cihazı erişilebilir değil.")
-        valid, message = validate_wave(path)
+        # Çalma anı: eski sürümlerden kalan 16 bit dışı dosyalara hoşgörülü denetim.
+        valid, message = validate_wave(path, strict=False)
         if not valid:
             raise AudioError(message)
         if self.system == "windows":
@@ -456,6 +650,35 @@ class PlaybackResult:
     message: str
     stopped: bool = False
     busy: bool = False
+    # Bu sonucu üreten oynatmanın kuşak numarası; kilit alınamadıysa 0.
+    token: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class PlaybackInfo:
+    """O an çalan (ya da az önce kesilen) oynatmanın kimliği."""
+
+    label: str
+    source: str
+    started_monotonic: float
+    token: int
+
+
+@dataclass(frozen=True, slots=True)
+class StopResult:
+    """``stop_with_info`` sonucu: bir şey kesildi mi ve kesilen neydi.
+
+    ``playback`` yalnız kesilen oynatma ``play()`` ile başlatıldıysa doludur.
+    """
+
+    stopped: bool
+    playback: PlaybackInfo | None = None
+
+    def __bool__(self) -> bool:
+        return self.stopped
+
+
+_STOPPED_MESSAGE = "Ses kullanıcı tarafından durduruldu."
 
 
 class PlaybackManager:
@@ -465,26 +688,90 @@ class PlaybackManager:
     değişiklik zamanı, boyutu ve yüzde anahtarıyla ``cache_dir`` altında bir
     kez üretilir ve sonraki çalmalarda yeniden kullanılır; ``prewarm_volume_cache``
     açılışta bu kopyaları arka planda hazırlar (D5).
+
+    Her ``play()`` artan bir kuşak numarası (``token``) alır. Çalma kilidinin
+    alınması, durdurma bayraklarının temizlenmesi ve arka ucun hazırlanması
+    ``stop()`` ile aynı iç kilit altında tek adımda yapılır; böylece araya
+    düşen durdurma kaybolmaz, eski bir oynatma için verilmiş durdurma da
+    sonraki oynatmayı kesmez (U13).
     """
 
-    def __init__(self, backend: AudioBackend, cache_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        backend: AudioBackend,
+        cache_dir: Path | None = None,
+        monotonic: Callable[[], float] | None = None,
+    ) -> None:
         self.backend = backend
         self.cache_dir = cache_dir or Path(tempfile.gettempdir()) / "okul-zili-seviye"
         self._lock = threading.Lock()
         self._stop_requested = threading.Event()
         self._cache_lock = threading.Lock()
+        # Başlatma ile durdurmayı birbirine göre atomik kılan iç kilit. Arka uç
+        # geri çağrısı aynı iş parçacığından yöneticiyi sorgulayabilsin diye RLock.
+        self._state_lock = threading.RLock()
+        self._monotonic = monotonic or time_module.monotonic
+        self._generation = 0
+        self._current: PlaybackInfo | None = None
+        self._busy_since: float | None = None
+        self._last_stopped: PlaybackInfo | None = None
 
     @property
     def busy(self) -> bool:
         return self._lock.locked()
 
-    def stop(self) -> bool:
-        """Etkin sesi keser; gerçekten bir oynatma varsa True döndürür."""
-        if not self.busy:
-            return False
-        self._stop_requested.set()
-        self.backend.stop_playback()
-        return True
+    @property
+    def busy_since(self) -> float | None:
+        """Çalma kilidinin ``play()`` tarafından alındığı an (tekdüze saat); boştayken ``None``."""
+        with self._state_lock:
+            return self._busy_since
+
+    def busy_seconds(self) -> float | None:
+        """Çalma kilidinin kaç saniyedir ``play()`` elinde olduğu; boştayken ``None``.
+
+        Süre yöneticinin kendi tekdüze saatiyle ölçülür; çağıran (zamanlayıcı)
+        başka bir saat alanında çalışsa da "ne zamandır meşgul" bilgisini
+        kendi saatine çevirebilir (U5).
+        """
+        with self._state_lock:
+            if self._busy_since is None:
+                return None
+            return max(0.0, self._monotonic() - self._busy_since)
+
+    @property
+    def last_stopped(self) -> PlaybackInfo | None:
+        """``stop()`` ile en son kesilen oynatma; hiç kesilmediyse ``None``."""
+        with self._state_lock:
+            return self._last_stopped
+
+    def current(self) -> PlaybackInfo | None:
+        """O an çalan oynatmanın bilgisi; çalan yoksa ``None``."""
+        with self._state_lock:
+            return self._current
+
+    def stop(self, *, token: int | None = None) -> bool:
+        """Etkin sesi keser; gerçekten bir oynatma varsa True döndürür.
+
+        ``token`` verilirse yalnız o kuşak hâlâ çalıyorsa keser; neyin
+        kesildiği ``stop_with_info`` ya da ``last_stopped`` ile öğrenilir.
+        """
+        return self.stop_with_info(token=token).stopped
+
+    def stop_with_info(self, *, token: int | None = None) -> StopResult:
+        """``stop`` gibi keser, ayrıca kesilen oynatmanın bilgisini döndürür."""
+        with self._state_lock:
+            if not self._lock.locked():
+                return StopResult(False)
+            current = self._current
+            if token is not None and (current is None or current.token != token):
+                return StopResult(False)
+            self._stop_requested.set()
+            if current is not None:
+                self._last_stopped = current
+            # Arka uç da kilit altında durdurulur: kilit dışında kalsaydı, bu
+            # çağrı bir sonraki oynatmanın hazırlığından sonra gelip onu keserdi.
+            self.backend.stop_playback()
+            return StopResult(True, current)
 
     def _volume_cache_path(self, path: Path, volume: int) -> Path:
         stat = path.stat()
@@ -493,22 +780,51 @@ class PlaybackManager:
         ).hexdigest()[:16]
         return self.cache_dir / f"{path.stem}-yuzde-{volume}-{key}.wav"
 
+    @staticmethod
+    def _read_pcm16(path: Path) -> tuple[object, array]:
+        with wave.open(str(path), "rb") as source:
+            if source.getcomptype() != "NONE" or source.getsampwidth() != 2:
+                raise AudioError("Ses düzeyi ayarı yalnızca PCM16 WAV dosyalarında kullanılabilir.")
+            parameters = source.getparams()
+            block_align = max(1, source.getnchannels() * 2)
+            # Yanıltıcı başlığa karşı okuma isteği dosya boyutuyla sınırlanır.
+            frames = min(source.getnframes(), path.stat().st_size // block_align)
+            data = source.readframes(frames)
+        samples = array("h")
+        samples.frombytes(data[: len(data) - len(data) % 2])
+        return parameters, samples
+
     def _volume_adjusted_copy(self, path: Path, volume_percent: int) -> Path:
         volume = max(0, min(100, int(volume_percent)))
         cached = self._volume_cache_path(path, volume)
         with self._cache_lock:
-            if cached.is_file() and validate_wave(cached)[0]:
+            # Kopyayı PCM16 olarak kendimiz yazdık; sıkı denetim (hız/kanal/süre)
+            # burada aranırsa 96 kHz ya da çok kanallı kaynağın kopyası hiç
+            # "geçerli" sayılmaz ve her zilde yeniden ölçeklenirdi (D5).
+            if cached.is_file() and validate_wave(cached, strict=False)[0]:
                 return cached
-            with wave.open(str(path), "rb") as source:
-                if source.getcomptype() != "NONE" or source.getsampwidth() != 2:
-                    raise AudioError("Ses düzeyi ayarı yalnızca PCM16 WAV dosyalarında kullanılabilir.")
-                parameters = source.getparams()
-                samples = array("h")
-                samples.frombytes(source.readframes(source.getnframes()))
-            scaled = scale_pcm16(samples, volume / 100.0)
             self.cache_dir.mkdir(parents=True, exist_ok=True)
-            temporary = cached.with_name(f".{cached.name}.yeni")
+            unique = uuid.uuid4().hex
+            converted: Path | None = None
+            temporary = cached.with_name(f".{cached.name}.{unique}.yeni")
             try:
+                with wave.open(str(path), "rb") as probe:
+                    is_pcm16 = probe.getcomptype() == "NONE" and probe.getsampwidth() == 2
+                if is_pcm16:
+                    parameters, samples = self._read_pcm16(path)
+                else:
+                    # Eski sürümlerden kalan 8/24/32 bit dosya: yedek bipe düşmek
+                    # yerine önce 16 bite çevrilir, sonra ölçeklenir (U8).
+                    converted = cached.with_name(f".{cached.name}.{unique}.pcm16.wav")
+                    try:
+                        convert_to_pcm16_wave(path, converted)
+                    except AudioError as exc:
+                        raise AudioError(
+                            "Ses 16 bit PCM değil ve ses düzeyi için dönüştürülemedi: "
+                            f"{exc}"
+                        ) from exc
+                    parameters, samples = self._read_pcm16(converted)
+                scaled = scale_pcm16(samples, volume / 100.0)
                 with wave.open(str(temporary), "wb") as target:
                     target.setparams(parameters)
                     target.writeframes(scaled.tobytes())
@@ -516,6 +832,9 @@ class PlaybackManager:
             except Exception:
                 temporary.unlink(missing_ok=True)
                 raise
+            finally:
+                if converted is not None:
+                    converted.unlink(missing_ok=True)
             return cached
 
     def prewarm_volume_cache(self, paths: Iterable[Path], volume_percent: int) -> int:
@@ -529,7 +848,7 @@ class PlaybackManager:
         prepared = 0
         for path in paths:
             try:
-                if validate_wave(path)[0]:
+                if validate_wave(path, strict=False)[0]:
                     self._volume_adjusted_copy(path, volume_percent)
                     prepared += 1
             except (OSError, AudioError, wave.Error, EOFError):
@@ -551,84 +870,159 @@ class PlaybackManager:
         except OSError:
             return
 
-    def play(self, path: Path, device_id: str, volume_percent: int = 100) -> PlaybackResult:
-        if not self._lock.acquire(blocking=False):
+    def play(
+        self,
+        path: Path,
+        device_id: str,
+        volume_percent: int = 100,
+        *,
+        label: str | None = None,
+        source: str = "",
+    ) -> PlaybackResult:
+        """Sesi çalar; ``label``/``source`` "şu an çalan" bilgisini besler.
+
+        ``source`` çağıranın türünü taşır (ör. ``"zamanli"``, ``"elle"``);
+        ``label`` verilmezse dosya adı kullanılır.
+        """
+        with self._state_lock:
+            if not self._lock.acquire(blocking=False):
+                return PlaybackResult(
+                    False, False, "Başka bir zil çalıyor; çift çalma engellendi.", busy=True
+                )
+            # Kilit alımı + bayrak temizliği + kuşak artışı + arka uç hazırlığı
+            # stop() ile aynı kilit altında: araya durdurma giremez (U13).
+            self._stop_requested.clear()
+            self._generation += 1
+            token = self._generation
+            started = self._monotonic()
+            self._busy_since = started
+            self._current = PlaybackInfo(
+                path.stem if label is None else str(label), str(source), started, token
+            )
+            prepare_error: Exception | None = None
+            try:
+                self.backend.prepare_playback()
+            except Exception as exc:  # arka uç hatası yedek zincirine yönlendirilir
+                prepare_error = exc
+        try:
+            result = self._play_locked(path, device_id, volume_percent, prepare_error)
+        finally:
+            with self._state_lock:
+                self._current = None
+                self._busy_since = None
+                self._lock.release()
+        return PlaybackResult(
+            result.success, result.used_fallback, result.message, result.stopped, result.busy, token
+        )
+
+    def _was_stopped(self, error: BaseException | None = None) -> bool:
+        return self._stop_requested.is_set() or isinstance(error, PlaybackStopped)
+
+    def _device_available(self, device_id: str) -> bool:
+        """Cihaz denetimi; arka uç istisnası "erişilemez" sayılır (U14)."""
+        try:
+            return bool(self.backend.is_device_available(device_id))
+        except Exception:
+            return False
+
+    def _play_locked(
+        self,
+        path: Path,
+        device_id: str,
+        volume_percent: int,
+        prepare_error: Exception | None,
+    ) -> PlaybackResult:
+        try:
+            if prepare_error is not None:
+                raise AudioError(f"Ses arka ucu hazırlanamadı: {prepare_error}")
+            try:
+                available = self.backend.is_device_available(device_id)
+            except PlaybackStopped:
+                raise
+            except Exception as exc:
+                raise AudioError(f"Ses cihazı denetlenemedi: {exc}") from exc
+        except Exception as probe_error:
+            # Hazırlık ya da cihaz denetimi istisnası dışarı kaçmaz; normal
+            # ses hatası gibi yedek bip zincirine girer (U14).
+            if self._was_stopped(probe_error):
+                return PlaybackResult(True, False, _STOPPED_MESSAGE, True)
+            return self._fallback_chain(device_id, probe_error)
+        if not available:
+            if device_id != "varsayilan" and self._device_available("varsayilan"):
+                try:
+                    self.backend.play_fallback_beep("varsayilan")
+                except Exception as fallback_error:
+                    if self._was_stopped(fallback_error):
+                        return PlaybackResult(True, False, _STOPPED_MESSAGE, True)
+                    return PlaybackResult(
+                        False,
+                        False,
+                        "Seçili ses cihazı erişilebilir değil; varsayılan çıkışta "
+                        f"yedek bip başarısız: {fallback_error}",
+                    )
+                return PlaybackResult(
+                    True,
+                    True,
+                    "Seçili ses cihazı erişilebilir değil; yedek bip varsayılan çıkıştan çalındı.",
+                )
             return PlaybackResult(
-                False, False, "Başka bir zil çalıyor; çift çalma engellendi.", busy=True
+                False,
+                False,
+                "Seçili ses cihazı erişilebilir değil ve yedek bip için kullanılabilir çıkış yok.",
             )
         try:
-            self._stop_requested.clear()
-            self.backend.prepare_playback()
-            if not self.backend.is_device_available(device_id):
-                if device_id != "varsayilan" and self.backend.is_device_available("varsayilan"):
-                    try:
-                        self.backend.play_fallback_beep("varsayilan")
-                    except Exception as fallback_error:
-                        if self._stop_requested.is_set() or isinstance(fallback_error, PlaybackStopped):
-                            return PlaybackResult(True, False, "Ses kullanıcı tarafından durduruldu.", True)
-                        return PlaybackResult(
-                            False,
-                            False,
-                            "Seçili ses cihazı erişilebilir değil; varsayılan çıkışta "
-                            f"yedek bip başarısız: {fallback_error}",
-                        )
-                    return PlaybackResult(
-                        True,
-                        True,
-                        "Seçili ses cihazı erişilebilir değil; yedek bip varsayılan çıkıştan çalındı.",
-                    )
-                return PlaybackResult(
-                    False,
-                    False,
-                    "Seçili ses cihazı erişilebilir değil ve yedek bip için kullanılabilir çıkış yok.",
-                )
-            try:
-                valid, message = validate_wave(path)
-                if not valid:
-                    raise AudioError(message)
-                playback_path = path
-                if int(volume_percent) != 100:
-                    # Önbellekli kopya: ilk çalmada üretilir, sonra yeniden kullanılır.
-                    playback_path = self._volume_adjusted_copy(path, volume_percent)
-                self.backend.play_file(playback_path, device_id)
-                if self._stop_requested.is_set():
-                    return PlaybackResult(True, False, "Ses kullanıcı tarafından durduruldu.", True)
-                return PlaybackResult(True, False, "Ses çalındı.")
-            except Exception as normal_error:
-                if self._stop_requested.is_set() or isinstance(normal_error, PlaybackStopped):
-                    return PlaybackResult(True, False, "Ses kullanıcı tarafından durduruldu.", True)
+            # Çalma anı denetimi hoşgörülüdür (bkz. validate_wave): 16 bit dışı
+            # eski dosya %100 düzeyde önceki gibi doğrudan çalınır.
+            valid, message = validate_wave(path, strict=False)
+            if not valid:
+                raise AudioError(message)
+            playback_path = path
+            if int(volume_percent) != 100:
+                # Önbellekli kopya: ilk çalmada üretilir, sonra yeniden kullanılır.
+                playback_path = self._volume_adjusted_copy(path, volume_percent)
+            self.backend.play_file(playback_path, device_id)
+            if self._stop_requested.is_set():
+                return PlaybackResult(True, False, _STOPPED_MESSAGE, True)
+            return PlaybackResult(True, False, "Ses çalındı.")
+        except Exception as normal_error:
+            if self._was_stopped(normal_error):
+                return PlaybackResult(True, False, _STOPPED_MESSAGE, True)
+            return self._fallback_chain(device_id, normal_error)
+
+    def _fallback_chain(self, device_id: str, normal_error: Exception) -> PlaybackResult:
+        """Yedek bipi önce seçili cihazda, olmazsa varsayılan çıkışta dener."""
+        try:
+            self.backend.play_fallback_beep(device_id)
+        except Exception as fallback_error:
+            if self._was_stopped(fallback_error):
+                return PlaybackResult(True, False, _STOPPED_MESSAGE, True)
+            # Cihaz çalma sırasında kaybolmuş olabilir; çalma öncesi
+            # dalda olduğu gibi varsayılan çıkışta bir kez daha dene.
+            if device_id != "varsayilan" and self._device_available("varsayilan"):
                 try:
-                    self.backend.play_fallback_beep(device_id)
-                except Exception as fallback_error:
-                    if self._stop_requested.is_set() or isinstance(fallback_error, PlaybackStopped):
-                        return PlaybackResult(True, False, "Ses kullanıcı tarafından durduruldu.", True)
-                    # Cihaz çalma sırasında kaybolmuş olabilir; çalma öncesi
-                    # dalda olduğu gibi varsayılan çıkışta bir kez daha dene.
-                    if device_id != "varsayilan" and self.backend.is_device_available("varsayilan"):
-                        try:
-                            self.backend.play_fallback_beep("varsayilan")
-                        except Exception as default_error:
-                            if self._stop_requested.is_set() or isinstance(default_error, PlaybackStopped):
-                                return PlaybackResult(True, False, "Ses kullanıcı tarafından durduruldu.", True)
-                            return PlaybackResult(
-                                False,
-                                False,
-                                f"Normal ses başarısız: {normal_error}; yedek bip başarısız: "
-                                f"{fallback_error}; varsayılan çıkışta yedek bip başarısız: {default_error}",
-                            )
-                        return PlaybackResult(
-                            True,
-                            True,
-                            "Normal ses başarısız; yedek bip varsayılan çıkıştan çalındı: "
-                            f"{normal_error}",
-                        )
+                    self.backend.play_fallback_beep("varsayilan")
+                except Exception as default_error:
+                    if self._was_stopped(default_error):
+                        return PlaybackResult(True, False, _STOPPED_MESSAGE, True)
                     return PlaybackResult(
                         False,
                         False,
-                        f"Normal ses başarısız: {normal_error}; yedek bip başarısız: {fallback_error}",
+                        f"Normal ses başarısız: {normal_error}; yedek bip başarısız: "
+                        f"{fallback_error}; varsayılan çıkışta yedek bip başarısız: {default_error}",
                     )
                 return PlaybackResult(
-                    True, True, f"Normal ses başarısız; yedek bip çalındı: {normal_error}"
+                    True,
+                    True,
+                    "Normal ses başarısız; yedek bip varsayılan çıkıştan çalındı: "
+                    f"{normal_error}",
                 )
-        finally:
-            self._lock.release()
+            return PlaybackResult(
+                False,
+                False,
+                f"Normal ses başarısız: {normal_error}; yedek bip başarısız: {fallback_error}",
+            )
+        if self._stop_requested.is_set():
+            return PlaybackResult(True, False, _STOPPED_MESSAGE, True)
+        return PlaybackResult(
+            True, True, f"Normal ses başarısız; yedek bip çalındı: {normal_error}"
+        )

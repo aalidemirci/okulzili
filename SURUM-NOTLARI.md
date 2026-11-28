@@ -1,5 +1,19 @@
 # Sürüm Notları
 
+## Yayımlanmamış — Zemin sağlamlaştırma (Faz 9)
+
+27.11.2026 üçüncü denetiminin (DEGERLENDIRME-VE-PLAN.md, U1–U14) düzeltmeleri. Yerel ağ panelinden bağımsızdır; sürüm numarası henüz yükseltilmedi.
+
+- **Erteleme sınırı:** bir zil en çok üç kez ve toplamda en çok 30 dakika ertelenebilir, kendi gününün dışına ertelenemez; sınır aşılınca gerekçesi gösterilir. Önceden art arda ertelemeyle zil ertesi güne kayabiliyor ya da sessizce kaybolabiliyordu.
+- **Uzun yayın sonrası ziller:** elle yayın ya da anons sürerken bekleyen ziller yayın bitince topluca çalmaz; yalnız en son zil (bekleyenler arasında tören varsa tören) çalar. On dakikadan uzun bekleyen zil geç çalınmaz, uyarıyla kaydedilir. Yayın zil saatinden bir saniye önce başlasa da zil artık "kaçırıldı" sayılmaz.
+- **Ses dosyaları:** 24 bit gibi 16 bit olmayan WAV dosyaları içe aktarılırken 16 bite çevrilir; ses düzeyi %100 değilken bu tür dosyalar artık yedek bip yerine kendi sesiyle çalar. İçe aktarmada süre sınırı 15 dakikadır (teneffüs müziğinde 60 dakika); veri dizininde duran daha uzun kayıtlar çalmaya devam eder.
+- **Sesi durdurma:** çalma başlarken gelen durdurma isteği kaybolmaz; bayat bir durdurma sonradan başlayan zili kesmez.
+- **"Bugün zil çalma" ve "Zilleri duraklat":** pencere ile tepsiden aynı anda verilen aynı yöndeki iki istek birbirini geri almaz.
+- **Giriş sınırı:** hatalı PIN beklemesi eşzamanlı denemelerde de uygulanır; başka bir pencerenin sayacı silinmez; sistem saati geri alınınca bekleme uzamaz.
+- **Ayar kaydı:** eşzamanlı kayıtlar sıraya girer; Windows'ta dosya kilitliyken çıkan hata artık anlaşılır bir kayıt hatası olarak gösterilir.
+- **Açılış:** giriş penceresi beklenirken arka plan işlerinin arayüze bıraktığı işler kaybolmaz. Teneffüs müziği başlatılamazsa artık uyarı verilir. Yinelenen aynı uyarı panelde tek satırda sayaçla toplanır.
+- **Çevrimdışı denetimi:** test artık alt paketleri ve sunucu modüllerini de tarar; `.deb` üreticisi alt paketleri pakete alır.
+
 ## 0.9.1 — Yeni sınav anonsu sesi ve görev çubuğu simgesi
 
 - Sınav anonslarının konuşması yenilendi: hazırlık, başladı ve süre bitti anonsları artık ElevenLabs'in doğal Türkçe sesiyle ("Ayça"); çan melodisi ve metinler değişmedi. **Ses: ElevenLabs (elevenlabs.io)** — ücretsiz planla üretildi, ticari olmayan kullanım (SES-KAYNAKLARI.md, NOTICE, Hakkında sayfası). Ham kayıtlar `src/zilsesleri/sinav-anonslari/` altında; paketteki dosyalar `tools/build_exam_announcements.py --konusma-dizini` ile bunlardan yeniden üretilir.

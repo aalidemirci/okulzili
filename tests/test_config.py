@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 from okul_zili.config import ConfigError, ConfigRepository, ensure_current_schema
 from okul_zili.defaults import default_config
@@ -162,6 +166,245 @@ class ConfigTests(unittest.TestCase):
         enabled = replace(config, time_check_enabled=True)
         restored = type(config).from_dict(enabled.to_dict())
         self.assertTrue(restored.time_check_enabled)
+
+
+class ConfigConcurrencyTests(unittest.TestCase):
+    """9.2 (U7): eşzamanlı kayıt, benzersiz geçici ad ve hata sarmalama."""
+
+    @staticmethod
+    def _temporaries(path: Path) -> list[str]:
+        return sorted(item.name for item in path.parent.iterdir() if item.name.endswith(".tmp"))
+
+    def test_concurrent_saves_never_raise_and_leave_valid_files(self) -> None:
+        # Gerçek iş parçacıkları: 6 x 40 kayıt. Düzeltmeden önce sabit ".tmp"
+        # adı yüzünden Windows'ta PermissionError/FileNotFoundError çıkıyordu.
+        thread_count, rounds = 6, 40
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ayarlar.json"
+            shared = ConfigRepository(path)
+            base = default_config()
+            written: list[dict] = []
+            failures: list[BaseException] = []
+            guard = threading.Lock()
+            barrier = threading.Barrier(thread_count)
+
+            def worker(index: int) -> None:
+                # Yarısı ortak depoyu, yarısı aynı yola kurulmuş kendi deposunu
+                # kullanır: kilit nesneye değil dosya yoluna bağlı olmalıdır.
+                repo = shared if index % 2 == 0 else ConfigRepository(path)
+                try:
+                    barrier.wait(timeout=30)
+                    for step in range(rounds):
+                        config = replace(base, school_name=f"Okul {index}-{step}")
+                        with guard:
+                            written.append(config.to_dict())
+                        repo.save(config)
+                except BaseException as exc:  # noqa: BLE001 - test her hatayı toplar
+                    with guard:
+                        failures.append(exc)
+
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(thread_count)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=120)
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+            self.assertEqual([], failures)
+            self.assertEqual(thread_count * rounds, len(written))
+
+            final = json.loads(path.read_text(encoding="utf-8"))
+            backup = json.loads(path.with_suffix(".json.bak").read_text(encoding="utf-8"))
+            self.assertIn(final, written)
+            self.assertIn(backup, written)
+            # Yedek, son kayıttan bir önceki kopyadır; ikisi aynı olamaz.
+            self.assertNotEqual(final["school_name"], backup["school_name"])
+            self.assertEqual([], self._temporaries(path))
+            self.assertEqual(final, ConfigRepository(path).load().to_dict())
+
+    def test_repositories_for_same_path_share_one_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ayarlar.json"
+            first, second = ConfigRepository(path), ConfigRepository(Path(str(path)))
+            other = ConfigRepository(Path(directory) / "baska.json")
+            self.assertIs(first._lock, second._lock)
+            self.assertIsNot(first._lock, other._lock)
+
+    @staticmethod
+    def _link_directory(target: Path, link: Path) -> bool:
+        """Klasöre bağlantı kurar: önce simgesel bağlantı, Windows'ta junction."""
+        try:
+            os.symlink(target, link, target_is_directory=True)
+            return True
+        except (OSError, NotImplementedError):
+            pass
+        if os.name != "nt":
+            return False
+        try:
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+            return True
+        except (ImportError, AttributeError, OSError):
+            return False
+
+    @staticmethod
+    def _unlink_directory(link: Path) -> None:
+        for remover in (os.unlink, os.rmdir):
+            try:
+                remover(link)
+                return
+            except OSError:
+                continue
+
+    def test_linked_directory_spelling_shares_one_lock(self) -> None:
+        # Aynı dosyaya bağlantı/junction üzerinden ulaşan depo ayrı kilit
+        # almamalıdır (yalnız abspath kullanılırken alıyordu). Dosya henüz
+        # yokken de, yazıldıktan sonra da aynı anahtar üretilmelidir.
+        with tempfile.TemporaryDirectory() as directory:
+            real_dir = Path(directory) / "gercek"
+            real_dir.mkdir()
+            link_dir = Path(directory) / "baglanti"
+            if not self._link_directory(real_dir, link_dir):
+                self.skipTest("Bu ortamda klasör bağlantısı kurulamıyor.")
+            try:
+                direct = ConfigRepository(real_dir / "ayarlar.json")
+                linked = ConfigRepository(link_dir / "ayarlar.json")
+                self.assertIs(direct._lock, linked._lock)
+                direct.save(replace(default_config(), school_name="Bağlantı Okulu"))
+                self.assertIs(direct._lock, ConfigRepository(link_dir / "ayarlar.json")._lock)
+                self.assertEqual("Bağlantı Okulu", linked.load().school_name)
+            finally:
+                self._unlink_directory(link_dir)
+
+    def test_relative_spelling_shares_lock_with_absolute(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ayarlar.json"
+            absolute = ConfigRepository(path)
+            previous = os.getcwd()
+            os.chdir(directory)
+            try:
+                relative = ConfigRepository(Path("ayarlar.json"))
+                dotted = ConfigRepository(Path(directory) / "alt" / ".." / "ayarlar.json")
+            finally:
+                os.chdir(previous)
+            self.assertIs(absolute._lock, relative._lock)
+            self.assertIs(absolute._lock, dotted._lock)
+
+    @unittest.skipUnless(os.name == "nt", "8.3 kısa ad yalnız Windows'ta vardır.")
+    def test_windows_short_name_spelling_shares_one_lock(self) -> None:
+        import ctypes
+
+        with tempfile.TemporaryDirectory() as directory:
+            long_dir = Path(directory) / "uzun adli ayar klasoru"
+            long_dir.mkdir()
+            buffer = ctypes.create_unicode_buffer(1024)
+            length = ctypes.windll.kernel32.GetShortPathNameW(str(long_dir), buffer, 1024)
+            short_dir = buffer.value if 0 < length < 1024 else ""
+            if not short_dir or os.path.normcase(short_dir) == os.path.normcase(str(long_dir)):
+                self.skipTest("Bu birimde 8.3 kısa ad üretimi kapalı.")
+            direct = ConfigRepository(long_dir / "ayarlar.json")
+            short = ConfigRepository(Path(short_dir) / "ayarlar.json")
+            self.assertIs(direct._lock, short._lock)
+
+    def test_unresolvable_path_falls_back_to_absolute_key(self) -> None:
+        # realpath hata verse bile depo kurulabilmeli ve aynı yol aynı kilidi almalı.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ayarlar.json"
+            with mock.patch("okul_zili.config.os.path.realpath", side_effect=OSError(5, "x")):
+                first, second = ConfigRepository(path), ConfigRepository(path)
+            self.assertIs(first._lock, second._lock)
+
+    def test_cleanup_failure_surfaces_as_config_error(self) -> None:
+        # Windows'ta geçici dosya başka bir tutamaçta açıkken unlink
+        # PermissionError verir; bu, asıl hatanın yerine ham olarak çıkmamalı.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ayarlar.json"
+            repo = ConfigRepository(path)
+            original = replace(default_config(), school_name="İlk Kayıt")
+            repo.save(original)
+            with mock.patch(
+                "okul_zili.config.os.replace", side_effect=PermissionError(13, "erişim engellendi")
+            ), mock.patch.object(
+                Path, "unlink", side_effect=PermissionError(13, "dosya kullanımda")
+            ) as unlink:
+                with self.assertRaises(ConfigError) as caught:
+                    repo.save(replace(original, school_name="İkinci Kayıt"))
+            self.assertTrue(unlink.called)
+            self.assertIn("erişim engellendi", str(caught.exception))
+            self.assertIsInstance(caught.exception.__cause__, PermissionError)
+            # Ana dosya dokunulmadan kalır (atomiklik).
+            self.assertEqual("İlk Kayıt", json.loads(path.read_text(encoding="utf-8"))["school_name"])
+
+    def test_every_os_failure_in_save_is_config_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ayarlar.json"
+            repo = ConfigRepository(path)
+            config = default_config()
+            repo.save(config)
+            targets = {
+                "klasör oluşturma": mock.patch.object(Path, "mkdir", side_effect=PermissionError(13, "x")),
+                "yedek kopyası": mock.patch("okul_zili.config.shutil.copy2", side_effect=PermissionError(13, "x")),
+                "geçici dosya açma": mock.patch.object(Path, "open", side_effect=PermissionError(13, "x")),
+                "fsync": mock.patch("okul_zili.config.os.fsync", side_effect=OSError(5, "x")),
+                "yer değiştirme": mock.patch("okul_zili.config.os.replace", side_effect=PermissionError(13, "x")),
+            }
+            for label, patcher in targets.items():
+                with self.subTest(label):
+                    with patcher:
+                        with self.assertRaises(ConfigError):
+                            repo.save(config)
+                    self.assertEqual([], self._temporaries(path))
+            self.assertEqual(config.to_dict(), json.loads(path.read_text(encoding="utf-8")))
+
+    def test_failed_write_removes_its_own_temporary(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ayarlar.json"
+            repo = ConfigRepository(path)
+            with mock.patch("okul_zili.config.os.replace", side_effect=OSError(5, "x")):
+                with self.assertRaises(ConfigError):
+                    repo.save(default_config())
+            self.assertEqual([], list(path.parent.iterdir()))
+
+    def test_stale_temporaries_are_swept_but_fresh_and_foreign_files_stay(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ayarlar.json"
+            old = time.time() - 2 * 3600
+            stale_unique = path.with_name("ayarlar.json.4242-0a1b2c3d4e5f.tmp")
+            stale_legacy = path.with_name("ayarlar.json.tmp")
+            fresh = path.with_name("ayarlar.json.4243-ffffffffffff.tmp")
+            foreign_tmp = path.with_name("baska.json.tmp")
+            quarantined = path.with_name("ayarlar.json.bozuk-20260101-000000")
+            for item in (stale_unique, stale_legacy, fresh, foreign_tmp, quarantined):
+                item.write_text("yarım", encoding="utf-8")
+            for item in (stale_unique, stale_legacy, foreign_tmp, quarantined):
+                os.utime(item, (old, old))
+            repo = ConfigRepository(path)
+            repo.save(default_config())
+            self.assertFalse(stale_unique.exists())
+            self.assertFalse(stale_legacy.exists())
+            self.assertTrue(fresh.exists())
+            self.assertTrue(foreign_tmp.exists())
+            self.assertTrue(quarantined.exists())
+            # Yükleme de süpürür.
+            os.utime(fresh, (old, old))
+            repo.load()
+            self.assertFalse(fresh.exists())
+
+    def test_sweep_failure_does_not_block_save(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ayarlar.json"
+            stale = path.with_name("ayarlar.json.1-aaaaaaaaaaaa.tmp")
+            stale.write_text("yarım", encoding="utf-8")
+            old = time.time() - 2 * 3600
+            os.utime(stale, (old, old))
+            repo = ConfigRepository(path)
+            with mock.patch.object(Path, "unlink", side_effect=PermissionError(13, "kullanımda")):
+                repo.save(default_config())
+            self.assertTrue(stale.exists())
+            self.assertEqual(
+                CURRENT_SCHEMA_VERSION,
+                json.loads(path.read_text(encoding="utf-8"))["schema_version"],
+            )
 
 
 if __name__ == "__main__":

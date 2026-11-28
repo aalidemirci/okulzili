@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import threading
+import time
 from typing import Any
 
 from .defaults import default_config, with_default_sounds
@@ -64,19 +66,80 @@ def ensure_current_schema(raw: dict[str, Any]) -> dict[str, Any]:
     return raw
 
 
+# Aynı ayar dosyasına yazan her depo örneği aynı kilidi paylaşır: kilit depo
+# nesnesine değil dosya yoluna bağlıdır (arayüz, zamanlayıcı ve ileride panel
+# ayrı ConfigRepository örnekleri kursa da yazımlar sıraya girer). RLock:
+# load() kendi içinden save()/_write_current() çağırır.
+_PATH_LOCKS: dict[str, threading.RLock] = {}
+_PATH_LOCKS_GUARD = threading.Lock()
+
+# Çökmüş bir çalıştırmadan kalan geçici dosya bu yaştan sonra süpürülür. Süre,
+# aynı klasöre o anda yazmakta olan başka bir sürecin dosyasına dokunmamak
+# için bilerek uzun tutulur (bir yazım milisaniyeler sürer).
+_STALE_TEMP_SECONDS = 3600.0
+
+
+def _lock_key(path: Path) -> str:
+    """Aynı dosyayı gösteren farklı yazımları tek anahtara indirger.
+
+    realpath; göreli yolu, simgesel bağlantıyı, Windows'ta junction'ı ve 8.3
+    kısa adı (dosya henüz yokken de, var olan üst klasör üzerinden) çözer.
+    Çözülemeyen yolda eski davranışa (abspath) dönülür: kilit anahtarı
+    üretilemedi diye depo kurulamaz hâle gelmemelidir.
+    """
+    text = str(path)
+    try:
+        resolved = os.path.realpath(text)
+    except (OSError, ValueError):
+        resolved = os.path.abspath(text)
+    return os.path.normcase(resolved)
+
+
+def _lock_for(path: Path) -> threading.RLock:
+    key = _lock_key(path)
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PATH_LOCKS[key] = lock
+        return lock
+
+
+def _discard(path: Path) -> None:
+    """Geçici dosyayı siler; silinemezse sessizce bırakır.
+
+    Windows'ta başka bir tutamaç (virüs tarayıcı, dizinleyici) açıkken silme
+    PermissionError verir. Temizlik asıl hatayı gölgelememelidir; kalan dosya
+    sonraki süpürmede (bkz. _sweep_stale_temporaries) kaldırılır.
+    """
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
 class ConfigRepository:
     """ayarlar.json deposu.
 
     Okuma sırası: ana dosya → .bak yedeği → varsayılanlar. Okunamayan dosya
     silinmez; incelenebilmesi için zaman damgalı bir kopya kenara alınır ve
     `recovery_note` alanına Türkçe bir açıklama yazılır.
+
+    Yazım ve okuma, dosya yoluna bağlı süreç içi bir kilitle sıraya girer;
+    save() hangi nedenle başarısız olursa olsun yalnız ConfigError yükseltir.
     """
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.recovery_note: str | None = None
+        self._lock = _lock_for(path)
 
     def load(self) -> SchoolConfig:
+        with self._lock:
+            self._sweep_stale_temporaries()
+            return self._load_locked()
+
+    def _load_locked(self) -> SchoolConfig:
         self.recovery_note = None
         if not self.path.exists():
             config = default_config()
@@ -147,30 +210,69 @@ class ConfigRepository:
             raise ConfigError("; ".join(errors))
         return config
 
-    def _write_current(self, config: SchoolConfig) -> None:
-        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-        data = json.dumps(config.to_dict(), ensure_ascii=False, indent=2) + "\n"
+    def _new_temporary(self) -> Path:
+        """Aynı klasörde, her yazım için benzersiz bir geçici dosya adı üretir.
+
+        Aynı klasör şarttır: os.replace yalnız aynı dosya sisteminde atomiktir.
+        """
+        token = f"{os.getpid()}-{os.urandom(6).hex()}"
+        return self.path.with_name(f"{self.path.name}.{token}.tmp")
+
+    def _sweep_stale_temporaries(self) -> None:
+        """Çökmüş çalıştırmalardan kalan eski geçici dosyaları siler.
+
+        Yalnız bu deponun kendi desenine (`<ad>.<belirteç>.tmp` ve eski
+        sürümlerin sabit `<ad>.tmp` adı) uyan ve yeterince eski dosyalara
+        dokunur; .bak ve .bozuk-* kopyaları desenin dışındadır. Tümüyle
+        "elinden geleni yap" işidir: hiçbir hata dışarı çıkmaz.
+        """
+        prefix = self.path.name + "."
         try:
-            with temporary.open("w", encoding="utf-8", newline="\n") as handle:
-                handle.write(data)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self.path)
+            names = os.listdir(self.path.parent)
         except OSError:
-            temporary.unlink(missing_ok=True)
-            raise
+            return
+        now = time.time()
+        for name in names:
+            if not (name.startswith(prefix) and name.endswith(".tmp")):
+                continue
+            candidate = self.path.with_name(name)
+            try:
+                if now - candidate.stat().st_mtime < _STALE_TEMP_SECONDS:
+                    continue
+            except OSError:
+                continue
+            _discard(candidate)
+
+    def _write_current(self, config: SchoolConfig) -> None:
+        data = json.dumps(config.to_dict(), ensure_ascii=False, indent=2) + "\n"
+        with self._lock:
+            temporary = self._new_temporary()
+            # "x": ad çakışırsa başkasının dosyasını ezmek yerine hata verir
+            # (bu durumda dosya bizim değildir, temizliğe de girmez).
+            handle = temporary.open("x", encoding="utf-8", newline="\n")
+            try:
+                with handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, self.path)
+            except BaseException:
+                _discard(temporary)
+                raise
 
     def save(self, config: SchoolConfig) -> None:
         errors = config.validate()
         if errors:
             raise ConfigError("; ".join(errors))
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(self.path.suffix + ".tmp")
         backup = self.path.with_suffix(self.path.suffix + ".bak")
-        try:
-            if self.path.exists():
-                shutil.copy2(self.path, backup)
-            self._write_current(config)
-        except OSError as exc:
-            temporary.unlink(missing_ok=True)
-            raise ConfigError(f"Yapılandırma kaydedilemedi: {exc}") from exc
+        with self._lock:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self._sweep_stale_temporaries()
+                if self.path.exists():
+                    shutil.copy2(self.path, backup)
+                self._write_current(config)
+            except (OSError, TypeError, ValueError) as exc:
+                # app.py::_apply_config yalnız ConfigError yakalar; ham
+                # OSError/PermissionError arayüze sızmamalıdır.
+                raise ConfigError(f"Yapılandırma kaydedilemedi: {exc}") from exc
