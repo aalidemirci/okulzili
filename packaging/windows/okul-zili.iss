@@ -102,3 +102,6 @@ end;
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\uninstall-stop.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "StopOkulZili"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""Okul Zili"" /F"; Flags: runhidden; RunOnceId: "RemoveOkulZiliTask"
+; Faz 11: yerel ağ paneli için uygulamanın yazdığı güvenlik duvarı kuralı
+; (firewall.py RULE_NAME ile aynı ad). Kural yoksa netsh hata kodu döndürür; yok sayılır.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Okul Zili Yerel Ag Paneli"""; Flags: runhidden; RunOnceId: "RemoveOkulZiliFirewallRule"

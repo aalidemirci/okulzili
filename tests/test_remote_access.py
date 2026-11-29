@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
+from datetime import datetime
 import json
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import threading
@@ -14,16 +17,32 @@ from okul_zili import remote_access
 from okul_zili.remote_access import (
     DEFAULT_PORT,
     FILE_NAME,
+    MAX_ALLOWLIST_ENTRIES,
+    RISK_TEXT_VERSION,
+    SCOPE_LIST,
+    SCOPE_LOCAL,
+    SCOPE_NETWORK,
+    SCOPES,
     PanelThrottle,
     PasswordRecord,
     RemoteAccessError,
     RemoteAccessRepository,
+    RemoteAccessSettings,
     SessionStore,
+    decide_client,
+    effective_scope,
+    format_allowlist,
     generate_password,
     is_guessable_password,
+    is_lan_client,
     is_loopback_client,
     is_private_client,
+    local_ipv4_addresses,
+    local_ipv4_interfaces,
+    normalize_allowlist,
+    parse_allowlist,
     throttle_key,
+    validate_bind_address,
     validate_password,
     validate_port,
 )
@@ -121,10 +140,23 @@ class RepositoryDefaultsTests(RepositoryCase):
         self.assertNotIn(GOOD_PASSWORD, text)
         raw = json.loads(text)
         self.assertEqual(
-            {"schema_version", "enabled", "port", "bind_host", "password", "password_changed_at"},
+            {
+                "schema_version",
+                "enabled",
+                "port",
+                "bind_host",
+                "password",
+                "password_changed_at",
+                # Faz 11 (şema 2):
+                "scope",
+                "allowlist",
+                "bind_address",
+                "risk_consent",
+            },
             set(raw),
         )
-        self.assertEqual(1, raw["schema_version"])
+        self.assertEqual(2, raw["schema_version"])
+        self.assertEqual({"version", "accepted_at"}, set(raw["risk_consent"]))
         self.assertIs(False, raw["enabled"])
         self.assertEqual({"salt", "password_hash", "iterations"}, set(raw["password"]))
         self.assertEqual(32, len(raw["password"]["salt"]))
@@ -271,7 +303,8 @@ class RepositoryFailClosedTests(RepositoryCase):
         self.assert_quarantined_and_disabled(self.repository())
 
     def test_unknown_schema_versions(self) -> None:
-        for version in (0, 2, 99, "1", 1.0, True, None, -1):
+        # 1 ve 2 desteklenir (bkz. SchemaMigrationTests); geri kalan her değer karantinadır.
+        for version in (0, 3, 99, "1", "2", 1.0, 2.0, True, None, -1):
             with self.subTest(version=version):
                 for old in self.quarantined():
                     old.unlink()
@@ -969,7 +1002,10 @@ class PanelThrottleTests(unittest.TestCase):
         self.assertEqual("hatali", self.throttle.attempt("127.0.0.1", self.wrong).code)  # 20.
         self.assertTrue(self.throttle.take_sustained_alarm())
         self.assertEqual(1, self.throttle.sustained_trip_count)
-        self.assertEqual(remote_access.GLOBAL_LOCKOUT_SECONDS, self.throttle.global_lockout_remaining)
+        # Faz 11: bu bilgisayarın 24 saatlik sınırı YALNIZ bu bilgisayarı kilitler;
+        # ağ kilidi kurulmaz.
+        self.assertEqual(remote_access.GLOBAL_LOCKOUT_SECONDS, self.throttle.wait_seconds("127.0.0.1"))
+        self.assertEqual(0, self.throttle.global_lockout_remaining)
         self.assertEqual("kilitli", self.throttle.attempt("127.0.0.1", self.right).code)
         self.assertEqual(0, self.throttle.global_trip_count)
 
@@ -1433,6 +1469,913 @@ class ClientAddressTests(unittest.TestCase):
             with self.subTest(address=address):
                 self.assertFalse(is_loopback_client(address))
                 self.assertTrue(is_private_client(address))
+
+
+class NetworkCase(RepositoryCase):
+    """Ağ ayarı sınamalarının ortak kurulumu: parolalı, açık, onaylı depo."""
+
+    LAN = "192.168.1.10"
+
+    def ready(self) -> RemoteAccessRepository:
+        repo = self.repository()
+        repo.set_password(GOOD_PASSWORD)
+        repo.set_enabled(True)
+        return repo
+
+    def networked(self, scope: str = SCOPE_NETWORK, allowlist: object = None) -> RemoteAccessRepository:
+        repo = self.ready()
+        repo.configure_network(
+            scope,
+            allowlist=allowlist,
+            bind_address=self.LAN,
+            consent_version=RISK_TEXT_VERSION,
+        )
+        return repo
+
+    def schema_one_raw(self, **changes: object) -> dict:
+        raw = self.valid_raw()
+        for key in ("scope", "allowlist", "bind_address", "risk_consent"):
+            del raw[key]
+        raw["schema_version"] = 1
+        raw.update(changes)
+        return raw
+
+
+class SchemaMigrationTests(NetworkCase):
+    def test_new_file_is_schema_two_with_local_scope(self) -> None:
+        repo = self.ready()
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(2, raw["schema_version"])
+        self.assertEqual(SCOPE_LOCAL, raw["scope"])
+        self.assertEqual([], raw["allowlist"])
+        self.assertEqual("", raw["bind_address"])
+        self.assertEqual({"version": 0, "accepted_at": ""}, raw["risk_consent"])
+        self.assertEqual(SCOPE_LOCAL, repo.effective_scope)
+        self.assertFalse(repo.network_enabled)
+
+    def test_schema_one_file_loads_losslessly_in_local_scope(self) -> None:
+        # K11: Faz 10 dosyası kayıpsız okunur, "yalnız bu bilgisayar"da kalır.
+        raw = self.schema_one_raw(port=9321)
+        self.write_raw(raw)
+        before = self.path.read_bytes()
+        repo = self.repository()
+        self.assertIsNone(repo.recovery_note)
+        self.assertIsNone(repo.network_note)
+        self.assertTrue(repo.panel_enabled)
+        self.assertEqual(9321, repo.settings.port)
+        self.assertTrue(repo.verify_password(GOOD_PASSWORD))
+        self.assertEqual(raw["password_changed_at"], repo.settings.password_changed_at)
+        self.assertEqual(SCOPE_LOCAL, repo.settings.scope)
+        self.assertEqual(SCOPE_LOCAL, repo.effective_scope)
+        self.assertEqual((), repo.settings.allowlist)
+        self.assertEqual("", repo.settings.bind_address)
+        self.assertFalse(repo.consent_current)
+        self.assertFalse(repo.network_enabled)
+        # Okumak dosyayı değiştirmez; karantina yoktur.
+        self.assertEqual(before, self.path.read_bytes())
+        self.assertEqual([], self.quarantined())
+
+    def test_schema_one_file_is_rewritten_as_schema_two_on_first_change(self) -> None:
+        self.write_raw(self.schema_one_raw())
+        repo = self.repository()
+        repo.set_port(9400)
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(2, raw["schema_version"])
+        self.assertEqual(SCOPE_LOCAL, raw["scope"])
+        again = self.repository()
+        self.assertTrue(again.verify_password(GOOD_PASSWORD))
+        self.assertTrue(again.panel_enabled)
+
+    def test_schema_one_file_with_stray_network_keys_stays_local(self) -> None:
+        # Şema 1'de ağ alanları tanımlı değildir: yazılmış olsalar da yok sayılır.
+        self.write_raw(
+            self.schema_one_raw(
+                scope=SCOPE_NETWORK,
+                allowlist=["192.168.1.0/24"],
+                bind_address=self.LAN,
+                risk_consent={"version": RISK_TEXT_VERSION, "accepted_at": "2026-11-28T10:00:00+03:00"},
+            )
+        )
+        repo = self.repository()
+        self.assertTrue(repo.panel_enabled)
+        self.assertEqual(SCOPE_LOCAL, repo.effective_scope)
+        self.assertFalse(repo.network_enabled)
+
+    def test_network_settings_round_trip(self) -> None:
+        self.networked(SCOPE_LIST, "192.168.1.25, 192.168.2.0/24")
+        again = self.repository()
+        self.assertIsNone(again.recovery_note)
+        self.assertIsNone(again.network_note)
+        self.assertEqual(SCOPE_LIST, again.settings.scope)
+        self.assertEqual(SCOPE_LIST, again.effective_scope)
+        self.assertEqual(("192.168.1.25", "192.168.2.0/24"), again.settings.allowlist)
+        self.assertEqual(self.LAN, again.settings.bind_address)
+        self.assertEqual("127.0.0.1", again.settings.bind_host)
+        self.assertTrue(again.consent_current)
+        self.assertTrue(again.network_enabled)
+        self.assertEqual("http://127.0.0.1:8765", again.panel_url)
+
+
+class NetworkFailClosedTests(NetworkCase):
+    """K11: geçersiz kapsam/liste/adres/onay = ağ kapalı; asla daha geniş erişim."""
+
+    def network_raw(self, **changes: object) -> dict:
+        self.networked(SCOPE_LIST, ["192.168.1.25"])
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        raw.update(changes)
+        return raw
+
+    def assert_local_only(self, repo: RemoteAccessRepository) -> None:
+        self.assertEqual(SCOPE_LOCAL, repo.effective_scope)
+        self.assertFalse(repo.network_enabled)
+        # Yerel panel ve parola etkilenmez.
+        self.assertTrue(repo.panel_enabled)
+        self.assertTrue(repo.verify_password(GOOD_PASSWORD))
+        self.assertEqual([], self.quarantined())
+
+    def test_valid_network_file_is_effective(self) -> None:
+        self.write_raw(self.network_raw())
+        repo = self.repository()
+        self.assertEqual(SCOPE_LIST, repo.effective_scope)
+        self.assertIsNone(repo.scope_fallback_reason)
+
+    def test_semantically_invalid_values_close_the_network_only(self) -> None:
+        cases: list[dict] = [
+            {"scope": "herkes"},
+            {"scope": ""},
+            {"scope": "YEREL_AG"},
+            {"allowlist": ["8.8.8.8"]},
+            {"allowlist": ["192.168.1.25", "0.0.0.0/0"]},
+            {"allowlist": ["192.168.1.25", "bozuk"]},
+            {"allowlist": ["127.0.0.1"]},
+            {"allowlist": ["169.254.3.4"]},
+            {"allowlist": [f"10.0.{index}.1" for index in range(65)]},
+            {"bind_address": "0.0.0.0"},
+            {"bind_address": "8.8.8.8"},
+            {"bind_address": "127.0.0.1"},
+            {"bind_address": "169.254.1.5"},
+            {"bind_address": "::"},
+            {"bind_address": "192.168.1.10/24"},
+            {"bind_address": "ornek.meb.gov.tr"},
+        ]
+        for changes in cases:
+            with self.subTest(changes=changes):
+                self.write_raw(self.network_raw(**changes))
+                repo = self.repository()
+                self.assert_local_only(repo)
+                self.assertIsNotNone(repo.network_note)
+                self.assertIn("yalnız bu bilgisayardan", repo.network_note or "")
+                self.assertEqual(SCOPE_LOCAL, repo.settings.scope)
+                # Not dosya içeriğini yansıtmaz.
+                self.assertNotIn("8.8.8.8", repo.network_note or "")
+                self.assertNotIn("herkes", repo.network_note or "")
+
+    def test_missing_prerequisites_close_the_network_with_a_reason(self) -> None:
+        stale = {"version": RISK_TEXT_VERSION + 1, "accepted_at": "2026-11-28T10:00:00+03:00"}
+        cases: list[tuple[dict, str]] = [
+            ({"risk_consent": {"version": 0, "accepted_at": ""}}, "onay_yok"),
+            ({"risk_consent": {"version": RISK_TEXT_VERSION, "accepted_at": ""}}, "onay_yok"),
+            ({"risk_consent": stale}, "onay_eski"),
+            ({"bind_address": ""}, "adres_secilmedi"),
+            ({"allowlist": []}, "liste_bos"),
+        ]
+        for changes, reason in cases:
+            with self.subTest(reason=reason, changes=changes):
+                self.write_raw(self.network_raw(**changes))
+                repo = self.repository()
+                self.assert_local_only(repo)
+                self.assertEqual(reason, repo.scope_fallback_reason)
+                self.assertIn(reason, remote_access.SCOPE_FALLBACK_MESSAGES)
+                # İstenen kapsam korunur: yönetici eksik olanı tamamlayınca açılır.
+                self.assertEqual(SCOPE_LIST, repo.settings.scope)
+
+    def test_empty_list_is_fine_in_whole_network_scope(self) -> None:
+        self.write_raw(self.network_raw(scope=SCOPE_NETWORK, allowlist=[]))
+        self.assertEqual(SCOPE_NETWORK, self.repository().effective_scope)
+
+    def test_wrong_types_in_network_fields_quarantine_the_file(self) -> None:
+        cases: list[dict] = [
+            {"scope": 3},
+            {"scope": None},
+            {"allowlist": "192.168.1.25"},
+            {"allowlist": [1, 2]},
+            {"allowlist": None},
+            {"allowlist": ["10.0.0.1"] * 300},
+            {"bind_address": 5},
+            {"bind_address": None},
+            {"risk_consent": []},
+            {"risk_consent": {"version": "1", "accepted_at": ""}},
+            {"risk_consent": {"version": True, "accepted_at": ""}},
+            {"risk_consent": {"version": -1, "accepted_at": ""}},
+            {"risk_consent": {"version": 1, "accepted_at": "dün"}},
+            {"risk_consent": {"version": 1, "accepted_at": 5}},
+            {"risk_consent": {"version": 1}},
+            {"risk_consent": {"accepted_at": ""}},
+        ]
+        for changes in cases:
+            with self.subTest(changes=changes):
+                for old in self.quarantined():
+                    old.unlink()
+                self.write_raw(self.network_raw(**changes))
+                repo = self.repository()
+                self.assertFalse(repo.panel_enabled)
+                self.assertFalse(repo.network_enabled)
+                self.assertEqual(SCOPE_LOCAL, repo.effective_scope)
+                self.assertEqual(1, len(self.quarantined()))
+
+    def test_missing_network_fields_in_schema_two_quarantine_the_file(self) -> None:
+        for field in ("scope", "allowlist", "bind_address", "risk_consent"):
+            with self.subTest(field=field):
+                for old in self.quarantined():
+                    old.unlink()
+                raw = self.network_raw()
+                del raw[field]
+                self.write_raw(raw)
+                repo = self.repository()
+                self.assertFalse(repo.panel_enabled)
+                self.assertEqual(SCOPE_LOCAL, repo.effective_scope)
+                self.assertEqual(1, len(self.quarantined()))
+
+    def test_tampered_local_bind_host_also_drops_the_network_scope(self) -> None:
+        self.write_raw(self.network_raw(bind_host="0.0.0.0"))
+        repo = self.repository()
+        self.assertFalse(repo.panel_enabled)
+        self.assertEqual(SCOPE_LOCAL, repo.settings.scope)
+        self.assertEqual("127.0.0.1", repo.settings.bind_host)
+
+    def test_risk_text_version_bump_drops_to_local_until_reconsent(self) -> None:
+        # K4: metin sürümü değişince eski onay geçersizdir.
+        repo = self.networked()
+        self.assertEqual(SCOPE_NETWORK, repo.effective_scope)
+        with mock.patch.object(remote_access, "RISK_TEXT_VERSION", RISK_TEXT_VERSION + 1):
+            self.assertEqual(SCOPE_LOCAL, repo.effective_scope)
+            self.assertEqual("onay_eski", repo.scope_fallback_reason)
+            self.assertFalse(repo.consent_current)
+            self.assertFalse(repo.network_enabled)
+            self.assertTrue(repo.panel_enabled)
+            reloaded = self.repository()
+            self.assertEqual(SCOPE_LOCAL, reloaded.effective_scope)
+            # Eski pencerenin gösterdiği sürümle onay verilemez.
+            with self.assertRaises(ValueError):
+                reloaded.record_consent(RISK_TEXT_VERSION)
+            reloaded.record_consent(RISK_TEXT_VERSION + 1)
+            self.assertEqual(SCOPE_NETWORK, reloaded.effective_scope)
+
+    def test_effective_scope_never_raises_on_hostile_settings(self) -> None:
+        base = RemoteAccessSettings()
+        for changes in (
+            {"scope": None},
+            {"scope": 5},
+            {"scope": SCOPE_NETWORK, "allowlist": None, "bind_address": None},
+            {"scope": SCOPE_LIST, "allowlist": ("8.8.8.8",), "bind_address": "192.168.1.10",
+             "consent_version": RISK_TEXT_VERSION, "consent_at": "2026-11-28T10:00:00"},
+            {"scope": SCOPE_NETWORK, "bind_address": "0.0.0.0",
+             "consent_version": RISK_TEXT_VERSION, "consent_at": "2026-11-28T10:00:00"},
+        ):
+            with self.subTest(changes=changes):
+                self.assertEqual(SCOPE_LOCAL, effective_scope(replace(base, **changes)))  # type: ignore[arg-type]
+
+
+class NetworkSettingTests(NetworkCase):
+    def test_scope_requires_password_consent_address_and_list_in_order(self) -> None:
+        repo = self.repository()
+        with self.assertRaisesRegex(ValueError, "parola"):
+            repo.set_scope(SCOPE_NETWORK)
+        repo.set_password(GOOD_PASSWORD)
+        with self.assertRaisesRegex(ValueError, "risk bilgilendirmesini"):
+            repo.set_scope(SCOPE_NETWORK)
+        repo.record_consent()
+        with self.assertRaisesRegex(ValueError, "ağ adresini"):
+            repo.set_scope(SCOPE_NETWORK)
+        repo.set_bind_address(self.LAN)
+        with self.assertRaisesRegex(ValueError, "İzin listesi boşken"):
+            repo.set_scope(SCOPE_LIST)
+        self.assertEqual(SCOPE_LOCAL, repo.settings.scope)
+        repo.set_allowlist("192.168.1.25")
+        repo.set_scope(SCOPE_LIST)
+        self.assertEqual(SCOPE_LIST, repo.effective_scope)
+        repo.set_scope(SCOPE_NETWORK)
+        self.assertEqual(SCOPE_NETWORK, repo.effective_scope)
+        # Panel kapalıysa kapsam ağ olsa da ağ erişimi yoktur.
+        self.assertFalse(repo.network_enabled)
+        repo.set_enabled(True)
+        self.assertTrue(repo.network_enabled)
+        repo.set_scope(SCOPE_LOCAL)
+        self.assertFalse(repo.network_enabled)
+        for bad in ("herkes", "", None, 3, "0.0.0.0"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                repo.set_scope(bad)  # type: ignore[arg-type]
+
+    def test_list_scope_cannot_be_saved_with_an_empty_list(self) -> None:
+        repo = self.networked(SCOPE_LIST, ["192.168.1.25"])
+        before = self.path.read_bytes()
+        for empty in ("", "  \n , ;", [], ()):
+            with self.subTest(empty=empty), self.assertRaisesRegex(ValueError, "boş bırakılamaz"):
+                repo.set_allowlist(empty)
+        with self.assertRaises(ValueError):
+            repo.configure_network(SCOPE_LIST, allowlist="")
+        self.assertEqual(before, self.path.read_bytes())
+        self.assertEqual(("192.168.1.25",), repo.settings.allowlist)
+        # Başka kapsamda liste boşaltılabilir.
+        repo.set_scope(SCOPE_NETWORK)
+        repo.set_allowlist("")
+        self.assertEqual((), repo.settings.allowlist)
+
+    def test_bind_address_cannot_be_cleared_while_networked(self) -> None:
+        repo = self.networked()
+        with self.assertRaisesRegex(ValueError, "silinemez"):
+            repo.set_bind_address("")
+        repo.set_scope(SCOPE_LOCAL)
+        repo.set_bind_address("")
+        self.assertEqual("", repo.settings.bind_address)
+
+    def test_bind_address_validation(self) -> None:
+        for good in ("192.168.1.10", "10.0.0.5", "172.16.0.1", "172.31.255.254", " 192.168.1.10 "):
+            with self.subTest(good=good):
+                self.assertEqual(good.strip(), validate_bind_address(good))
+        for bad in (
+            "0.0.0.0", "", "127.0.0.1", "127.5.5.5", "169.254.1.1", "8.8.8.8", "100.64.0.1",
+            "172.32.0.1", "192.168.1.10/24", "192.168.01.10", "192.168.1", "192.168.1.256",
+            "::", "::1", "::ffff:192.168.1.10", "fe80::1", "localhost", "255.255.255.255",
+            None, 5, b"192.168.1.10", ["192.168.1.10"],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_bind_address(bad)
+        with self.assertRaisesRegex(ValueError, "bütün ağ arayüzlerine"):
+            validate_bind_address("0.0.0.0")
+        repo = self.ready()
+        with self.assertRaises(ValueError):
+            repo.set_bind_address("0.0.0.0")
+        self.assertEqual("", repo.settings.bind_address)
+
+    def test_consent_is_recorded_with_version_and_time(self) -> None:
+        repo = self.ready()
+        self.assertFalse(repo.consent_current)
+        accepted_at = repo.record_consent(RISK_TEXT_VERSION)
+        self.assertTrue(repo.consent_current)
+        self.assertEqual(RISK_TEXT_VERSION, repo.settings.consent_version)
+        self.assertEqual(accepted_at, repo.settings.consent_at)
+        parsed = datetime.fromisoformat(accepted_at)
+        self.assertIsNotNone(parsed.tzinfo)
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual({"version": RISK_TEXT_VERSION, "accepted_at": accepted_at}, raw["risk_consent"])
+        for bad in (0, RISK_TEXT_VERSION + 1, "1", True, 1.0):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                repo.record_consent(bad)
+
+    def test_configure_network_is_one_atomic_write_or_nothing(self) -> None:
+        repo = self.ready()
+        before = self.path.read_bytes()
+        attempts = [
+            dict(scope=SCOPE_NETWORK, bind_address=self.LAN),  # onay yok
+            dict(scope=SCOPE_NETWORK, consent_version=RISK_TEXT_VERSION),  # adres yok
+            dict(scope=SCOPE_LIST, bind_address=self.LAN, consent_version=RISK_TEXT_VERSION),  # liste yok
+            dict(scope=SCOPE_LIST, bind_address=self.LAN, consent_version=RISK_TEXT_VERSION, allowlist="8.8.8.8"),
+            dict(scope=SCOPE_NETWORK, bind_address="0.0.0.0", consent_version=RISK_TEXT_VERSION),
+            dict(scope=SCOPE_NETWORK, bind_address=self.LAN, consent_version=RISK_TEXT_VERSION + 1),
+            dict(scope="herkes", bind_address=self.LAN, consent_version=RISK_TEXT_VERSION),
+        ]
+        for arguments in attempts:
+            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                repo.configure_network(**arguments)  # type: ignore[arg-type]
+            self.assertEqual(before, self.path.read_bytes())
+        self.assertEqual(SCOPE_LOCAL, repo.effective_scope)
+        repo.configure_network(
+            SCOPE_LIST, allowlist="192.168.1.25", bind_address=self.LAN, consent_version=RISK_TEXT_VERSION
+        )
+        self.assertEqual(SCOPE_LIST, repo.effective_scope)
+        self.assertEqual([], list(self.data_dir.glob("*.tmp*")))
+
+    def test_failed_write_keeps_the_previous_scope(self) -> None:
+        repo = self.networked()
+        with mock.patch.object(remote_access, "_atomic_write_text", side_effect=OSError("disk dolu")):
+            with self.assertRaises(RemoteAccessError):
+                repo.set_scope(SCOPE_LOCAL)
+        self.assertEqual(SCOPE_NETWORK, repo.settings.scope)
+
+    def test_clearing_the_password_returns_scope_to_local(self) -> None:
+        repo = self.networked()
+        repo.clear_password()
+        self.assertEqual(SCOPE_LOCAL, repo.settings.scope)
+        repo.set_password(GOOD_PASSWORD)
+        repo.set_enabled(True)
+        self.assertFalse(repo.network_enabled)
+
+    def test_risk_text_is_the_single_nine_item_source(self) -> None:
+        self.assertEqual(9, len(remote_access.RISK_ITEMS))
+        self.assertEqual(9, len(set(remote_access.RISK_ITEMS)))
+        self.assertIsInstance(RISK_TEXT_VERSION, int)
+        self.assertGreaterEqual(RISK_TEXT_VERSION, 1)
+        text = remote_access.risk_text()
+        for index, item in enumerate(remote_access.RISK_ITEMS, start=1):
+            self.assertIn(f"{index}. {item}", text)
+            self.assertTrue(item.endswith("."), item)
+        # Plan 11.3'ün dokuz maddesinin ayırt edici sözcükleri (anons maddesi dâhil).
+        for index, word in enumerate(
+            ("okul ağındaki", "şifresizdir", "Wi-Fi", "taklit", "sabit adres",
+             "port yönlendirme", "Anonsta", "tarayıcıya kaydetmeyin", "güncellemelerini"),
+        ):
+            self.assertIn(word, remote_access.RISK_ITEMS[index], index + 1)
+        self.assertEqual(set(remote_access.SCOPES), set(remote_access.SCOPE_LABELS))
+
+
+class AllowlistTests(unittest.TestCase):
+    def test_single_addresses_and_subnets_are_normalised(self) -> None:
+        self.assertEqual(("192.168.1.25",), parse_allowlist("192.168.1.25"))
+        self.assertEqual(("192.168.1.0/24",), parse_allowlist("192.168.1.0/24"))
+        # Ağ biti dışındaki rakamlar atılır; /32 tek adres olarak yazılır.
+        self.assertEqual(("192.168.1.0/24",), parse_allowlist("192.168.1.77/24"))
+        self.assertEqual(("10.3.4.5",), parse_allowlist("10.3.4.5/32"))
+        self.assertEqual(("10.0.0.0/8",), parse_allowlist("10.9.9.9/8"))
+        self.assertEqual(("172.16.0.0/12",), parse_allowlist("172.20.1.1/12"))
+
+    def test_separators_spaces_commas_semicolons_and_lines(self) -> None:
+        expected = ("192.168.1.25", "192.168.1.26", "10.0.0.0/24", "172.16.5.9")
+        for text in (
+            "192.168.1.25 192.168.1.26 10.0.0.0/24 172.16.5.9",
+            "192.168.1.25,192.168.1.26,10.0.0.0/24,172.16.5.9",
+            "192.168.1.25\n192.168.1.26\r\n10.0.0.0/24\n\n172.16.5.9\n",
+            "  192.168.1.25 ;\t192.168.1.26,\n , 10.0.0.7/24;;172.16.5.9  ",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(expected, parse_allowlist(text))
+        self.assertEqual(expected, parse_allowlist(list(expected)))
+        self.assertEqual(expected, parse_allowlist([" 192.168.1.25 ", "192.168.1.26", "", "10.0.0.0/24", "172.16.5.9"]))
+        self.assertEqual((), parse_allowlist(""))
+        self.assertEqual((), parse_allowlist(" \n ,; "))
+        self.assertEqual((), parse_allowlist(None))
+        self.assertEqual("192.168.1.25\n10.0.0.0/24", format_allowlist(("192.168.1.25", "10.0.0.0/24")))
+
+    def test_duplicates_are_dropped_and_order_is_kept(self) -> None:
+        self.assertEqual(
+            ("192.168.1.9", "192.168.1.0/24", "10.0.0.1"),
+            parse_allowlist("192.168.1.9 192.168.1.0/24 192.168.1.9 192.168.1.5/24 10.0.0.1"),
+        )
+
+    def test_public_and_special_addresses_are_refused_in_turkish(self) -> None:
+        cases = {
+            "8.8.8.8": "özel",
+            "1.1.1.1/32": "özel",
+            "100.64.0.1": "özel",
+            "172.32.0.1": "özel",
+            "192.169.0.0/16": "özel",
+            "0.0.0.0/0": "özel",
+            "0.0.0.0": "özel",
+            "10.0.0.0/7": "özel",
+            "192.168.0.0/15": "özel",
+            "172.16.0.0/11": "özel",
+            "255.255.255.255": "özel",
+            "224.0.0.1": "özel",
+            "127.0.0.1": "her zaman izinlidir",
+            "127.0.0.0/8": "her zaman izinlidir",
+            "169.254.10.20": "otomatik adrestir",
+            "169.254.0.0/16": "otomatik adrestir",
+        }
+        for entry, expected in cases.items():
+            with self.subTest(entry=entry):
+                with self.assertRaises(ValueError) as caught:
+                    parse_allowlist(f"192.168.1.5, {entry}")
+                message = str(caught.exception)
+                self.assertIn(expected, message)
+                self.assertIn(entry, message)
+
+    def test_malformed_entries_are_refused_with_an_example(self) -> None:
+        for entry in (
+            "192.168.1", "192.168.1.256", "192.168.01.5", "192.168.1.5/33", "192.168.1.5/",
+            "192.168.1.5/-1", "192.168.1.0/255.255.255.0", "192.168.1.0/2 4", "ogretmenler-odasi",
+            "::1", "fe80::1/64", "::ffff:192.168.1.5", "192.168.1.5:8765", "１９２.168.1.5",
+            "192.168.1.5/٢٤", "192.168.1.5-192.168.1.9", "*",
+        ):
+            with self.subTest(entry=entry):
+                with self.assertRaises(ValueError) as caught:
+                    parse_allowlist([entry])
+                self.assertIn("Örnek: 192.168.1.25", str(caught.exception))
+        for value in ([5], [None], [b"10.0.0.1"], 5, b"10.0.0.1"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                parse_allowlist(value)
+        with self.assertRaises(ValueError):
+            normalize_allowlist("192.168.1.5")  # metin değil, dizi beklenir
+
+    def test_error_message_shortens_and_cleans_the_echoed_entry(self) -> None:
+        with self.assertRaises(ValueError) as caught:
+            parse_allowlist(["x" * 500])
+        self.assertLess(len(str(caught.exception)), 200)
+        with self.assertRaises(ValueError) as caught:
+            parse_allowlist(["a\x00b\x1bc"])
+        self.assertNotIn("\x00", str(caught.exception))
+        self.assertNotIn("\x1b", str(caught.exception))
+
+    def test_sixty_fifth_entry_is_refused(self) -> None:
+        entries = [f"10.1.{index}.1" for index in range(MAX_ALLOWLIST_ENTRIES)]
+        self.assertEqual(64, MAX_ALLOWLIST_ENTRIES)
+        self.assertEqual(64, len(parse_allowlist(entries)))
+        with self.assertRaisesRegex(ValueError, "en çok 64"):
+            parse_allowlist(entries + ["10.2.0.1"])
+        # Yinelenen girdi sayılmaz.
+        self.assertEqual(64, len(parse_allowlist(entries + entries[:5])))
+        with self.assertRaisesRegex(ValueError, "çok uzun"):
+            parse_allowlist("10.0.0.1 " * 4000)
+
+
+class ClientDecisionTests(unittest.TestCase):
+    """Kabul kararı tablosu: (kapsam, liste, karşı adres) → izin/ret + neden."""
+
+    LIST = ("192.168.1.25", "192.168.2.0/24", "10.5.0.0/16")
+    OWN = "192.168.1.10"
+
+    def test_decision_table(self) -> None:
+        table = [
+            # kapsam, adres, izin, neden
+            (SCOPE_LOCAL, "127.0.0.1", True, "bu_bilgisayar"),
+            (SCOPE_LOCAL, "127.9.8.7", True, "bu_bilgisayar"),
+            (SCOPE_LOCAL, "::ffff:127.0.0.1", True, "bu_bilgisayar"),
+            (SCOPE_LOCAL, "192.168.1.25", False, "kapsam"),
+            (SCOPE_LOCAL, "10.0.0.5", False, "kapsam"),
+            (SCOPE_LOCAL, "8.8.8.8", False, "ag_disi"),
+            (SCOPE_LIST, "127.0.0.1", True, "bu_bilgisayar"),
+            (SCOPE_LIST, "192.168.1.25", True, "liste"),
+            (SCOPE_LIST, "192.168.1.26", False, "liste_disi"),
+            (SCOPE_LIST, "192.168.2.1", True, "liste"),
+            (SCOPE_LIST, "192.168.2.255", True, "liste"),
+            (SCOPE_LIST, "192.168.3.1", False, "liste_disi"),
+            (SCOPE_LIST, "10.5.200.9", True, "liste"),
+            (SCOPE_LIST, "10.6.0.1", False, "liste_disi"),
+            (SCOPE_LIST, "::ffff:192.168.1.25", True, "liste"),
+            (SCOPE_LIST, "8.8.8.8", False, "ag_disi"),
+            (SCOPE_NETWORK, "127.0.0.1", True, "bu_bilgisayar"),
+            (SCOPE_NETWORK, "192.168.77.3", True, "yerel_ag"),
+            (SCOPE_NETWORK, "10.200.1.1", True, "yerel_ag"),
+            (SCOPE_NETWORK, "172.16.0.1", True, "yerel_ag"),
+            (SCOPE_NETWORK, "172.31.255.254", True, "yerel_ag"),
+            (SCOPE_NETWORK, "172.32.0.1", False, "ag_disi"),
+            (SCOPE_NETWORK, "8.8.8.8", False, "ag_disi"),
+            (SCOPE_NETWORK, "100.64.0.1", False, "ag_disi"),
+            (SCOPE_NETWORK, "169.254.1.1", False, "ag_disi"),
+            (SCOPE_NETWORK, "0.0.0.0", False, "ag_disi"),
+            (SCOPE_NETWORK, "255.255.255.255", False, "ag_disi"),
+            (SCOPE_NETWORK, "224.0.0.1", False, "ag_disi"),
+            (SCOPE_NETWORK, "::ffff:8.8.8.8", False, "ag_disi"),
+            (SCOPE_NETWORK, "::1", False, "adres_gecersiz"),
+            (SCOPE_NETWORK, "fe80::1", False, "adres_gecersiz"),
+            (SCOPE_NETWORK, "fd00::1", False, "adres_gecersiz"),
+            (SCOPE_NETWORK, "", False, "adres_gecersiz"),
+            (SCOPE_NETWORK, "192.168.01.5", False, "adres_gecersiz"),
+            (SCOPE_NETWORK, " 192.168.1.5", False, "adres_gecersiz"),
+            (SCOPE_NETWORK, "192.168.1.5/24", False, "adres_gecersiz"),
+        ]
+        for scope, peer, allowed, reason in table:
+            with self.subTest(scope=scope, peer=peer):
+                decision = decide_client(scope, self.LIST, peer)
+                self.assertEqual((allowed, reason), (decision.allowed, decision.reason))
+                self.assertEqual(reason == "bu_bilgisayar", decision.local)
+
+    def test_public_addresses_are_refused_in_every_scope_even_when_listed(self) -> None:
+        # K2: özel ağ dışı adres her kipte reddedilir; listeye sızmış olsa bile.
+        hostile_list = ("8.8.8.8", "0.0.0.0/0", "8.0.0.0/8", "169.254.0.0/16")
+        for scope in (*SCOPES, "herkes", None, 5):
+            for peer in ("8.8.8.8", "8.1.2.3", "169.254.5.5", "100.64.1.1", "1.2.3.4"):
+                with self.subTest(scope=scope, peer=peer):
+                    self.assertFalse(decide_client(scope, hostile_list, peer).allowed)
+                    self.assertFalse(decide_client(scope, hostile_list, peer, own_address=peer).allowed)
+
+    def test_unknown_scope_values_allow_only_this_computer(self) -> None:
+        for scope in ("herkes", "", None, 5, "YEREL_AG", ("yerel_ag",)):
+            with self.subTest(scope=scope):
+                self.assertFalse(decide_client(scope, self.LIST, "192.168.1.25").allowed)
+                self.assertTrue(decide_client(scope, self.LIST, "127.0.0.1").allowed)
+
+    def test_invalid_list_entries_never_widen_access(self) -> None:
+        for entries in (("bozuk",), ("0.0.0.0/0",), (None, 5), None, 5, ("192.168.1.0/33",)):
+            with self.subTest(entries=entries):
+                self.assertFalse(decide_client(SCOPE_LIST, entries, "192.168.1.25").allowed)  # type: ignore[arg-type]
+        # Geçersiz girdi geçerli olanı bozmaz.
+        self.assertTrue(decide_client(SCOPE_LIST, ("bozuk", "192.168.1.25"), "192.168.1.25").allowed)
+
+    def test_own_lan_address_counts_as_this_computer(self) -> None:
+        decision = decide_client(SCOPE_LIST, self.LIST, self.OWN, own_address=self.OWN)
+        self.assertEqual((True, "bu_bilgisayar", True), (decision.allowed, decision.reason, decision.local))
+        self.assertFalse(decide_client(SCOPE_LIST, self.LIST, self.OWN).allowed)
+        self.assertFalse(decide_client(SCOPE_LIST, self.LIST, "192.168.1.11", own_address=self.OWN).allowed)
+
+    def test_never_raises_on_hostile_peer(self) -> None:
+        for peer in (None, 5, b"127.0.0.1", ("127.0.0.1", 80), ["10.0.0.5"], 1.5, "x" * 500):
+            with self.subTest(peer=type(peer).__name__):
+                self.assertFalse(decide_client(SCOPE_NETWORK, (), peer).allowed)
+
+    def test_lan_client_is_narrower_than_private(self) -> None:
+        for address in ("10.0.0.5", "172.16.0.1", "192.168.1.1", "::ffff:10.0.0.5"):
+            self.assertTrue(is_lan_client(address), address)
+        for address in ("127.0.0.1", "169.254.1.1", "8.8.8.8", "100.64.0.1", "::1", "", None):
+            self.assertFalse(is_lan_client(address), address)
+        self.assertTrue(is_private_client("169.254.1.1"))  # Faz 10 işlevi değişmedi
+
+
+class NetworkThrottleTests(unittest.TestCase):
+    """K6: giriş sınırı ağa göre — sahte saatle."""
+
+    def setUp(self) -> None:
+        self.clock = FakeClock()
+        self.throttle = PanelThrottle(clock=self.clock, verify_wait_seconds=WAIT)
+        self.calls = 0
+
+    def wrong(self) -> bool:
+        self.calls += 1
+        return False
+
+    def right(self) -> bool:
+        self.calls += 1
+        return True
+
+    def hammer(self, address: str, seconds: float, step: float = 1.0) -> int:
+        """Bir adresten ``seconds`` boyunca her ``step`` saniyede yanlış parola dener."""
+        failures = 0
+        elapsed = 0.0
+        while elapsed < seconds:
+            failures += self.throttle.attempt(address, self.wrong).code == "hatali"
+            self.clock.advance(step)
+            elapsed += step
+        return failures
+
+    def test_one_address_cannot_lock_out_other_addresses(self) -> None:
+        # Tek adres bir gün boyunca saniyede bir dener: yalnız kendisi kilitlenir.
+        bad = "192.168.1.66"
+        failures = self.hammer(bad, 6 * 3600.0)
+        self.assertGreaterEqual(failures, remote_access.SUSTAINED_FAILURE_LIMIT)
+        self.assertEqual(0, self.throttle.global_trip_count)
+        self.assertFalse(self.throttle.take_global_alarm())
+        self.assertEqual(0, self.throttle.global_lockout_remaining)
+        # Kötü adresin kendisi kilitlidir ve uyarı üretilmiştir.
+        self.assertGreater(self.throttle.wait_seconds(bad), 0)
+        self.assertTrue(self.throttle.take_sustained_alarm())
+        self.assertTrue(self.throttle.take_client_alarm())
+        # Hiç giriş yapmamış başka bir adres, bu bilgisayar ve tanınan adres serbesttir.
+        self.assertEqual(0, self.throttle.wait_seconds("192.168.1.20"))
+        self.assertTrue(self.throttle.attempt("192.168.1.20", self.right).ok)
+        self.assertTrue(self.throttle.attempt("127.0.0.1", self.right).ok)
+        # Kötü adres saatte en çok ~12 deneme yapabildi (20 + 6 saat × 12).
+        self.assertLessEqual(failures, remote_access.SUSTAINED_FAILURE_LIMIT + 6 * 12 + 1)
+
+    def test_one_address_contributes_at_most_its_share_to_the_network_window(self) -> None:
+        share = remote_access.NETWORK_SHARE_PER_CLIENT
+        limit = remote_access.SUSTAINED_FAILURE_LIMIT
+        self.assertLess(share * 3, limit)  # üç adres yetmez, dördüncü gerekir
+        self.hammer("192.168.1.66", 3600.0)
+        # Üç ayrı kişinin ikişer yanlış yazımı (toplam pay 5 + 6 = 11 < 20).
+        for index in range(3):
+            for _ in range(2):
+                self.assertEqual("hatali", self.throttle.attempt(f"192.168.1.{30 + index}", self.wrong).code)
+                self.clock.advance(61)
+        self.assertEqual(0, self.throttle.global_lockout_remaining)
+        self.assertTrue(self.throttle.attempt("192.168.1.99", self.right).ok)
+
+    def test_one_address_cannot_trip_the_short_window_alone(self) -> None:
+        failures = self.hammer("10.1.1.1", remote_access.GLOBAL_WINDOW_SECONDS, step=0.05)
+        self.assertLessEqual(failures, remote_access.GLOBAL_FAILURE_LIMIT)
+        self.assertEqual(0, self.throttle.global_trip_count)
+        self.assertEqual(0, self.throttle.global_lockout_remaining)
+
+    def test_network_lock_spares_loopback_and_recognised_addresses(self) -> None:
+        teacher = "192.168.1.20"
+        self.assertFalse(self.throttle.is_recognized(teacher))
+        self.assertTrue(self.throttle.attempt(teacher, self.right).ok)
+        self.assertTrue(self.throttle.is_recognized(teacher))
+        self.assertFalse(self.throttle.is_recognized("127.0.0.1"))  # geri döngü zaten muaftır
+        for index in range(remote_access.GLOBAL_FAILURE_LIMIT + 1):
+            self.throttle.attempt(f"10.0.9.{index}", self.wrong)
+        self.assertTrue(self.throttle.take_global_alarm())
+        self.assertEqual(remote_access.GLOBAL_LOCKOUT_SECONDS, self.throttle.global_lockout_remaining)
+        # Tanınmayan adres kilitlidir (doğru parolayla bile).
+        self.assertEqual("kilitli", self.throttle.attempt("192.168.1.21", self.right).code)
+        self.assertEqual(remote_access.GLOBAL_LOCKOUT_SECONDS, self.throttle.wait_seconds("192.168.1.21"))
+        # Tanınan adres ve bu bilgisayar etkilenmez.
+        self.assertEqual(0, self.throttle.wait_seconds(teacher))
+        self.assertTrue(self.throttle.attempt(teacher, self.right).ok)
+        self.assertEqual(0, self.throttle.wait_seconds("127.0.0.1"))
+        self.assertTrue(self.throttle.attempt("127.0.0.1", self.right).ok)
+
+    def test_recognised_address_keeps_its_own_backoff_and_own_lock(self) -> None:
+        teacher = "192.168.1.20"
+        self.assertTrue(self.throttle.attempt(teacher, self.right).ok)
+        for _ in range(remote_access.PANEL_FREE_FAILURES):
+            self.assertEqual("hatali", self.throttle.attempt(teacher, self.wrong).code)
+        self.assertEqual("bekle", self.throttle.attempt(teacher, self.right).code)
+        # Tanınan adresin hataları ağ sayaçlarına katılmaz…
+        failures = self.hammer(teacher, 2 * 3600.0)
+        self.assertEqual(0, self.throttle.global_lockout_remaining)
+        self.assertTrue(self.throttle.attempt("192.168.1.77", self.right).ok)
+        # …ama 24 saatte 20 hatadan sonra kendisi kilitlenir.
+        self.assertGreater(failures + remote_access.PANEL_FREE_FAILURES, remote_access.SUSTAINED_FAILURE_LIMIT)
+        self.assertTrue(self.throttle.take_sustained_alarm())
+        self.assertGreater(self.throttle.wait_seconds(teacher), 0)
+
+    def test_recognised_set_is_bounded_and_expires(self) -> None:
+        limit = remote_access.MAX_RECOGNIZED_CLIENTS
+        for index in range(limit + 5):
+            self.assertTrue(self.throttle.attempt(f"10.3.0.{index + 1}", self.right).ok)
+            self.clock.advance(1)
+        self.assertEqual(limit, len(self.throttle._recognized))
+        self.assertFalse(self.throttle.is_recognized("10.3.0.1"))  # en eski düştü
+        self.assertTrue(self.throttle.is_recognized(f"10.3.0.{limit + 5}"))
+        self.clock.advance(remote_access.RECOGNIZED_FORGET_SECONDS)
+        self.assertFalse(self.throttle.is_recognized(f"10.3.0.{limit + 5}"))
+        self.assertEqual(limit - 1, len(self.throttle._recognized))
+
+    def test_forget_recognised_on_password_change_and_reset_keeps_them(self) -> None:
+        self.assertTrue(self.throttle.attempt("10.3.0.1", self.right).ok)
+        self.throttle.reset()
+        self.assertTrue(self.throttle.is_recognized("10.3.0.1"))
+        self.assertEqual(1, self.throttle.forget_recognized())
+        self.assertFalse(self.throttle.is_recognized("10.3.0.1"))
+
+    def test_distributed_guessing_is_limited_and_alarmed(self) -> None:
+        # 250 adres, her biri 5 serbest hakkını seyrek tempoyla kullanır: kısa
+        # pencere dolmaz, ama 24 saatlik paylı toplam 20'de ağ kilidi başlar.
+        limit = remote_access.SUSTAINED_FAILURE_LIMIT
+        tried = 0
+        codes: list[str] = []
+        for index in range(250 * 5):
+            address = f"10.20.{index // 5 // 250}.{index // 5 % 250 + 1}"
+            code = self.throttle.attempt(address, self.wrong).code
+            codes.append(code)
+            tried += code == "hatali"
+            self.clock.advance(7.0)
+        elapsed = 250 * 5 * 7.0
+        self.assertEqual(["hatali"] * limit, codes[:limit])
+        self.assertEqual("kilitli", codes[limit])
+        self.assertLessEqual(tried, limit + int(elapsed // remote_access.GLOBAL_LOCKOUT_SECONDS) + 1)
+        self.assertEqual(tried, self.calls)
+        self.assertTrue(self.throttle.take_sustained_alarm())
+        self.assertFalse(self.throttle.take_global_alarm())
+        # Bu sırada bu bilgisayardan giriş açık kalır.
+        self.assertTrue(self.throttle.attempt("127.0.0.1", self.right).ok)
+
+    def test_sustained_alarm_tells_network_lock_from_one_address_lock(self) -> None:
+        # Tek adres kendi sınırını aştı: yalnız o adres kilitlenir.
+        self.hammer("192.168.1.66", 6 * 3600.0)
+        self.assertEqual(remote_access.SUSTAINED_KIND_CLIENT, self.throttle.take_sustained_alarm_kind())
+        self.assertIsNone(self.throttle.take_sustained_alarm_kind())
+        self.assertEqual(0, self.throttle.global_lockout_remaining)
+        # Bu bilgisayarın kendi kilidi de "tek adres" türündedir.
+        other = PanelThrottle(clock=self.clock, verify_wait_seconds=WAIT)
+        self.throttle = other
+        self.hammer("127.0.0.1", 6 * 3600.0)
+        self.assertEqual(remote_access.SUSTAINED_KIND_CLIENT, other.take_sustained_alarm_kind())
+        # Dört adrese dağılmış denemeler ağ kilidini kurar.
+        spread = PanelThrottle(clock=self.clock, verify_wait_seconds=WAIT)
+        for index in range(4):
+            for _ in range(remote_access.NETWORK_SHARE_PER_CLIENT):
+                spread.attempt(f"10.30.0.{index + 1}", self.wrong)
+                self.clock.advance(30.0)
+        # Yirminci hata (dördüncü adresin payı içindeki son hatası) ağ kilidini kurar.
+        self.assertEqual("kilitli", spread.attempt("10.30.0.99", self.wrong).code)
+        self.assertEqual(remote_access.SUSTAINED_KIND_NETWORK, spread.take_sustained_alarm_kind())
+        self.assertGreater(spread.global_lockout_remaining, 0)
+        self.assertFalse(spread.take_sustained_alarm())
+
+    def test_fast_distributed_guessing_trips_the_short_window(self) -> None:
+        for index in range(remote_access.GLOBAL_FAILURE_LIMIT + 1):
+            self.assertEqual("hatali", self.throttle.attempt(f"10.21.0.{index + 1}", self.wrong).code)
+        self.assertTrue(self.throttle.take_global_alarm())
+        self.assertEqual("kilitli", self.throttle.attempt("10.21.0.200", self.wrong).code)
+        self.assertEqual(remote_access.GLOBAL_FAILURE_LIMIT + 1, self.calls)
+
+    def test_loopback_failures_never_lock_the_network(self) -> None:
+        self.hammer("127.0.0.1", 6 * 3600.0)
+        self.assertTrue(self.throttle.take_sustained_alarm())
+        self.assertGreater(self.throttle.wait_seconds("127.0.0.1"), 0)
+        self.assertEqual(0, self.throttle.global_lockout_remaining)
+        self.assertEqual(0, self.throttle.wait_seconds("192.168.1.20"))
+        self.assertTrue(self.throttle.attempt("192.168.1.20", self.right).ok)
+
+    def test_own_lock_table_is_bounded(self) -> None:
+        with mock.patch.object(remote_access, "MAX_TRACKED_CLIENTS", 4):
+            for index in range(12):
+                self.throttle._lock_key(f"10.22.0.{index + 1}", self.clock())
+                self.clock.advance(1)
+        self.assertEqual(4, len(self.throttle._key_locks))
+        self.assertIn("10.22.0.12", self.throttle._key_locks)
+
+
+class SessionPruneTests(unittest.TestCase):
+    def test_remove_where_closes_only_matching_sessions(self) -> None:
+        store = SessionStore(clock=FakeClock())
+        local = store.create("127.0.0.1")
+        first = store.create("192.168.1.20")
+        second = store.create("192.168.1.21")
+        generation = store.generation
+        self.assertEqual({"127.0.0.1", "192.168.1.20", "192.168.1.21"}, set(store.clients()))
+        self.assertEqual(1, store.remove_where(lambda session: session.client == "192.168.1.21"))
+        self.assertIsNone(store.get(second.session_id, "192.168.1.21"))
+        self.assertIsNotNone(store.get(first.session_id, "192.168.1.20"))
+        self.assertIsNotNone(store.get(local.session_id, "127.0.0.1"))
+        self.assertEqual(generation, store.generation)  # kuşak ilerlemez
+
+        def broken(session: object) -> bool:
+            raise RuntimeError("yüklem bozuk")
+
+        # Yüklem hata verirse oturum güvenli tarafta kapanır.
+        self.assertEqual(2, store.remove_where(broken))
+        self.assertEqual(0, store.count())
+
+
+class LocalAddressTests(unittest.TestCase):
+    def test_windows_address_table_parser(self) -> None:
+        def row(address: str, mask: str, kind: int = 1) -> bytes:
+            return struct.pack(
+                "<4sI4sIIHH",
+                bytes(int(part) for part in address.split(".")),
+                7,
+                bytes(int(part) for part in mask.split(".")),
+                1,
+                65535,
+                0,
+                kind,
+            )
+
+        rows = [
+            row("192.168.1.10", "255.255.255.0"),
+            row("127.0.0.1", "255.0.0.0"),
+            row("10.4.5.6", "255.255.0.0"),
+            row("169.254.7.7", "255.255.0.0"),
+            row("8.8.4.4", "255.255.255.0"),
+            row("172.16.9.9", "255.0.255.0"),  # bitişik olmayan maske
+            row("192.168.50.2", "255.255.255.0", kind=0x0008),  # bağlantısı kesik
+            row("192.168.60.2", "255.255.255.0", kind=0x0040),  # siliniyor
+        ]
+        table = struct.pack("<I", len(rows)) + b"".join(rows)
+        pairs = remote_access._parse_ipaddr_table(table)
+        self.assertIn(("192.168.1.10", 24), pairs)
+        self.assertIn(("172.16.9.9", None), pairs)
+        self.assertNotIn("192.168.50.2", [address for address, _ in pairs])
+        interfaces = remote_access._lan_interfaces(pairs)
+        self.assertEqual(
+            [("10.4.5.6", 16), ("172.16.9.9", None), ("192.168.1.10", 24)],
+            [(item.address, item.prefix) for item in interfaces],
+        )
+        self.assertEqual("192.168.1.0/24", interfaces[2].network)
+        self.assertIsNone(interfaces[1].network)
+        # Kırpılmış ya da boş tablo istisna üretmez.
+        self.assertEqual([], remote_access._parse_ipaddr_table(b""))
+        self.assertEqual([], remote_access._parse_ipaddr_table(b"\x05\x00"))
+        self.assertEqual(1, len(remote_access._parse_ipaddr_table(struct.pack("<I", 9) + rows[0] + b"\x01")))
+
+    def test_linux_ip_and_fib_trie_parsers(self) -> None:
+        output = (
+            "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n"
+            "2: enp3s0    inet 192.168.1.10/24 brd 192.168.1.255 scope global dynamic enp3s0\\  valid_lft 80000sec\n"
+            "3: wlan0    inet 10.0.0.7/8 brd 10.255.255.255 scope global wlan0\n"
+            "4: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\n"
+        )
+        pairs = remote_access._parse_ip_addr_output(output)
+        self.assertEqual(
+            [("127.0.0.1", 8), ("192.168.1.10", 24), ("10.0.0.7", 8), ("172.17.0.1", 16)], pairs
+        )
+        self.assertEqual(
+            ["10.0.0.7", "172.17.0.1", "192.168.1.10"],
+            [item.address for item in remote_access._lan_interfaces(pairs)],
+        )
+        trie = (
+            "Main:\n"
+            "  +-- 0.0.0.0/0 3 0 5\n"
+            "     |-- 0.0.0.0\n"
+            "        /0 universe UNICAST\n"
+            "     +-- 127.0.0.0/8 2 0 2\n"
+            "        |-- 127.0.0.1\n"
+            "           /32 host LOCAL\n"
+            "     +-- 192.168.1.0/24 2 0 2\n"
+            "        |-- 192.168.1.0\n"
+            "           /24 link UNICAST\n"
+            "        |-- 192.168.1.10\n"
+            "           /32 host LOCAL\n"
+            "        |-- 192.168.1.255\n"
+            "           /32 link BROADCAST\n"
+        )
+        self.assertEqual(
+            [("127.0.0.1", None), ("192.168.1.10", None)], remote_access._parse_fib_trie(trie)
+        )
+        self.assertEqual([], remote_access._parse_ip_addr_output(""))
+        self.assertEqual([], remote_access._parse_fib_trie("bozuk\n|-- x\n"))
+
+    def test_local_interfaces_never_raise_and_return_only_lan_addresses(self) -> None:
+        # Gerçek sistem çağrısı (salt okunur; soket açmaz, ağa veri göndermez).
+        interfaces = local_ipv4_interfaces()
+        self.assertIsInstance(interfaces, tuple)
+        for item in interfaces:
+            self.assertTrue(is_lan_client(item.address), item.address)
+            self.assertEqual(item.address, validate_bind_address(item.address))
+        self.assertEqual(tuple(item.address for item in interfaces), local_ipv4_addresses())
+        with mock.patch.object(remote_access, "_parse_ipaddr_table", side_effect=RuntimeError), mock.patch.object(
+            remote_access, "_linux_address_pairs", side_effect=RuntimeError
+        ):
+            self.assertEqual((), local_ipv4_interfaces())
+
+    def test_address_listing_uses_no_socket_or_outbound_call(self) -> None:
+        # "UDP soketi açıp dış adrese bağlan" hilesi dâhil hiçbir ağ çağrısı yok.
+        tree = ast.parse(Path(remote_access.__file__).read_text(encoding="utf-8"))
+        names = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        names |= {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        for forbidden in ("socket", "create_connection", "connect", "connect_ex", "sendto", "getaddrinfo", "gethostbyname", "gethostname"):
+            self.assertNotIn(forbidden, names)
 
 
 class ModuleIsolationTests(unittest.TestCase):

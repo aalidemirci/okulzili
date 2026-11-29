@@ -30,6 +30,7 @@ from .audio import PlaybackInfo, PlaybackManager
 from .auth import is_action_allowed
 from .domain import EventType, SchoolConfig
 from .event_log import log_event
+from .exams import EXAM_SOUND_END, EXAM_SOUND_PREPARATION, EXAM_SOUND_START
 from .scheduler import BellScheduler, DeferralRefused, SchedulerNotice
 from .sound_catalog import SOUND_BY_ID, SOUND_DEFINITIONS
 
@@ -52,6 +53,41 @@ CODE_INVALID = "gecersiz"
 CODE_NOTHING_PLAYING = "calan_yok"
 CODE_NO_EVENT = "olay_yok"
 CODE_ERROR = "hata"
+# Yayın kapısı (Faz 11, K10): panelden zil çalmanın reddedildiği dört durum.
+CODE_GATE_MUTED = "kapi_sessiz"
+CODE_GATE_EXAM = "kapi_sinav"
+CODE_GATE_PROTECTED = "kapi_korunan_yayin"
+CODE_GATE_HOURS = "kapi_saat_disi"
+
+# Okul saati: bugünün ilk olayından bu kadar önce … son olayından bu kadar sonra.
+SCHOOL_HOURS_MARGIN_MINUTES = 60
+
+GATE_MESSAGES: dict[str, str] = {
+    CODE_GATE_MUTED: (
+        "“Bugün zil çalma” açık olduğu için panelden zil çalınamaz. "
+        "Sessize alma zil bilgisayarından açıldıysa yalnız oradan kaldırılabilir."
+    ),
+    CODE_GATE_EXAM: (
+        "Şu anda planlı bir sınav sürüyor; sınav bitene kadar panelden zil çalınamaz."
+    ),
+    CODE_GATE_PROTECTED: (
+        "Şu anda tören, tatbikat ya da planlı anons yayını sürüyor; "
+        "yayın bitene kadar panelden zil çalınamaz."
+    ),
+    CODE_GATE_HOURS: (
+        "Okul saati dışında panelden zil çalınamaz (bugünün ilk zilinden "
+        f"{SCHOOL_HOURS_MARGIN_MINUTES} dakika önce başlar, son zilinden "
+        f"{SCHOOL_HOURS_MARGIN_MINUTES} dakika sonra biter). Zil bilgisayarının "
+        "kendisinden çalınabilir."
+    ),
+}
+
+# “Bugün zil çalma”yı zil bilgisayarı açtıysa panel kaldıramaz (K10): aksi hâlde
+# yayın kapısının ilk engeli parolayı bilen biri için tek bir fazladan istek olurdu.
+UNMUTE_REFUSED_MESSAGE = (
+    "“Bugün zil çalma” zil bilgisayarından açıldı; panelden kaldırılamaz. "
+    "Kaldırmak için zil bilgisayarını kullanın."
+)
 
 NOTICE_HISTORY = 5
 
@@ -175,6 +211,14 @@ class StatusSnapshot:
     deferral_remaining_count: int | None
     deferral_remaining_minutes: int | None
     notices: tuple[Mapping[str, str], ...] = ()
+    # Yayın kapısı (K10): PANELDEN (yerel olmayan kaynaktan) zil çalınabilir mi?
+    # Zil bilgisayarının kendi penceresi bu alanlardan etkilenmez.
+    ring_allowed: bool = True
+    ring_blocked_code: str | None = None
+    ring_blocked_reason: str | None = None
+    # “Bugün zil çalma” açıksa PANELDEN kaldırılabilir mi? Yalnız sessize almayı
+    # panelin kendisi açtıysa ``True``; zil bilgisayarı açtıysa ``False``.
+    unmute_allowed: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -207,6 +251,12 @@ class StatusSnapshot:
                 else None
             ),
             "notices": [dict(item) for item in self.notices],
+            "ring": {
+                "allowed": bool(self.ring_allowed),
+                "code": self.ring_blocked_code,
+                "reason": self.ring_blocked_reason,
+            },
+            "unmute_allowed": bool(self.unmute_allowed),
         }
 
 
@@ -261,6 +311,15 @@ class BellService:
         self._active: _ActivePlay | None = None
         self._notices: deque[dict[str, str]] = deque(maxlen=NOTICE_HISTORY)
         self._worker: threading.Thread | None = None
+        # Bugünkü sessize almayı PANEL açtıysa o günün tarihi; yoksa ``None``.
+        # Yalnız bellekte tutulur: yeniden başlatmadan sonra sessize alma zil
+        # bilgisayarına ait sayılır (panel kaldıramaz; ihtiyatlı varsayılan).
+        self._remote_mute_day: Any = None
+        # Sessize alma denetimi + yazımı + işaret güncellemesi tek bir işlemdir:
+        # uzak "kaldır" isteği denetimi geçtikten sonra araya giren yerel
+        # sessize almayı silemez (K10). ``_state_lock``tan ayrıdır; içinde
+        # ``_remote_may_unmute`` (``_state_lock``) çağrılır.
+        self._mute_lock = threading.Lock()
 
     # --- salt okunur ------------------------------------------------------
 
@@ -277,6 +336,8 @@ class BellService:
             playing_since = started.isoformat(timespec="seconds")
         with self._state_lock:
             notices = tuple(dict(item) for item in self._notices)
+        gate = self._ring_gate(now)
+        muted = self._scheduler.is_muted(now)
         return StatusSnapshot(
             school_name=str(config.school_name),
             server_time=now.isoformat(timespec="seconds"),
@@ -291,7 +352,7 @@ class BellService:
             playing_source=(info.source if info is not None else None),
             playing_since=playing_since,
             playing_protected=(self._is_protected(info, now) if info is not None else False),
-            muted_today=self._scheduler.is_muted(now),
+            muted_today=muted,
             paused=bool(self._scheduler.paused),
             deferral_remaining_count=(
                 allowance.remaining_count if allowance is not None else None
@@ -300,7 +361,71 @@ class BellService:
                 allowance.remaining_minutes if allowance is not None else None
             ),
             notices=notices,
+            ring_allowed=gate is None,
+            ring_blocked_code=(gate[0] if gate is not None else None),
+            ring_blocked_reason=(gate[1] if gate is not None else None),
+            unmute_allowed=(not muted) or self._remote_may_unmute(now),
         )
+
+    def _remote_may_unmute(self, now: datetime) -> bool:
+        """Bugünkü sessize almayı panel mi açtı (yalnız o zaman panel kaldırabilir)?"""
+        with self._state_lock:
+            return self._remote_mute_day is not None and self._remote_mute_day == now.date()
+
+    def _effective_events(self, day: Any) -> list[Any]:
+        """Günün olayları, ETKİN (ertelenmişse yeni) saatleriyle ve saat sırasıyla.
+
+        Yayın kapısı ertelemeyi hesaba katar: bitiş anonsu ertelenen sınav,
+        anons gerçekten çalana kadar sürüyor sayılır.
+        """
+        effective = getattr(self._scheduler, "effective_time", None)
+        pairs = []
+        for event in self._scheduler.events_for(day):
+            moment = effective(event) if callable(effective) else event.scheduled_at
+            pairs.append((moment, event))
+        pairs.sort(key=lambda pair: pair[0])
+        return pairs
+
+    def _ring_gate(self, now: datetime | None = None) -> tuple[str, str] | None:
+        """Yayın kapısı (K10): panelden zil çalmayı engelleyen durumun ``(kod, ileti)`` çifti.
+
+        Engel yoksa ``None``. Salt okunurdur; yalnız yerel OLMAYAN kaynak için
+        uygulanır (zil bilgisayarının penceresi ve tepsisi etkilenmez). Sıra:
+        "bugün zil çalma" açık · planlı sınav sürüyor · korunan (tören /
+        tatbikat / planlı anons) yayın çalıyor · okul saati dışı. Bugünün
+        programı okunamıyorsa kapı ihtiyaten kapalıdır.
+        """
+        current = now or self._scheduler.clock.now()
+        if self._scheduler.is_muted(current):
+            return CODE_GATE_MUTED, GATE_MESSAGES[CODE_GATE_MUTED]
+        try:
+            events = self._effective_events(current.date())
+        except Exception:
+            return CODE_GATE_HOURS, GATE_MESSAGES[CODE_GATE_HOURS]
+        opened: datetime | None = None
+        for moment, event in events:
+            if event.sound_id in (EXAM_SOUND_PREPARATION, EXAM_SOUND_START):
+                if opened is None:
+                    opened = moment
+            elif event.sound_id == EXAM_SOUND_END:
+                start = opened if opened is not None else moment
+                opened = None
+                if start <= current <= moment:
+                    return CODE_GATE_EXAM, GATE_MESSAGES[CODE_GATE_EXAM]
+        if opened is not None and current >= opened:
+            # Bitiş anonsu olmayan sınav penceresi gün sonuna kadar açık sayılır.
+            return CODE_GATE_EXAM, GATE_MESSAGES[CODE_GATE_EXAM]
+        info = self._playback.current()
+        if info is not None and self._is_protected(info, current):
+            return CODE_GATE_PROTECTED, GATE_MESSAGES[CODE_GATE_PROTECTED]
+        margin = timedelta(minutes=SCHOOL_HOURS_MARGIN_MINUTES)
+        if (
+            not events
+            or current < events[0][0] - margin
+            or current > events[-1][0] + margin
+        ):
+            return CODE_GATE_HOURS, GATE_MESSAGES[CODE_GATE_HOURS]
+        return None
 
     def observe_notice(self, notice: SchedulerNotice) -> None:
         """Zamanlayıcı bildirimini durum özetine ekler; başka yan etkisi yoktur."""
@@ -356,11 +481,16 @@ class BellService:
         return self._run(actor, "ses_durdur", lambda: self._stop_checked(actor, confirmed))
 
     def set_muted_today(self, actor: Actor, muted: bool) -> ServiceResult:
-        """“Bugün zil çalma”yı hedef duruma getirir; yinelenen istek durumu değiştirmez."""
+        """“Bugün zil çalma”yı hedef duruma getirir; yinelenen istek durumu değiştirmez.
+
+        Yerel olmayan kaynak sessize almayı AÇABİLİR; KALDIRMAYI yalnız kendisi
+        (panel) açtıysa yapabilir. Zil bilgisayarından açılan sessize alma
+        panelden kaldırılamaz (K10; ``reddedildi``).
+        """
         denied = self._authorize(actor, "gunluk_eylem", "bugun_sustur")
         if denied is not None:
             return denied
-        return self._run(actor, "bugun_sustur", lambda: self._mute_checked(muted))
+        return self._run(actor, "bugun_sustur", lambda: self._mute_checked(actor, muted))
 
     def set_paused(self, actor: Actor, paused: bool) -> ServiceResult:
         """Zilleri duraklatır/sürdürür (hedef durumlu); duraklatma yalnız yerel kaynaktan."""
@@ -515,6 +645,12 @@ class BellService:
                     if drill
                     else "Bu ses için açık onay gerekir.",
                 )
+        if not actor.is_local:
+            # Yayın kapısı (K10): ses politikasından SONRA, çalmadan ÖNCE. Yerel
+            # pencere bu denetime girmez; durum görüntüleme ve "sesi durdur" açıktır.
+            gate = self._ring_gate()
+            if gate is not None:
+                return ServiceResult(False, gate[0], gate[1])
         busy_message = "Başka bir zil çalıyor; çift çalma engellendi."
         if self._playback.busy or not self._ring_slot.acquire(blocking=False):
             if actor.is_local:
@@ -679,10 +815,20 @@ class BellService:
 
     # --- sustur / duraklat / ertele ---------------------------------------
 
-    def _mute_checked(self, muted: bool) -> ServiceResult:
+    def _mute_checked(self, actor: Actor, muted: bool) -> ServiceResult:
         if not isinstance(muted, bool):
             return ServiceResult(False, CODE_INVALID, "Hedef durum açık ya da kapalı olmalıdır.")
-        changed = self._scheduler.set_muted_today(muted)
+        with self._mute_lock:
+            now = self._scheduler.clock.now()
+            if not actor.is_local and not muted:
+                if self._scheduler.is_muted(now) and not self._remote_may_unmute(now):
+                    return ServiceResult(False, CODE_REFUSED, UNMUTE_REFUSED_MESSAGE)
+            changed = self._scheduler.set_muted_today(muted, now)
+            if changed:
+                with self._state_lock:
+                    # Paneli kullanan açtıysa aynı gün yine panelden geri alınabilir;
+                    # zil bilgisayarı açtıysa ya da sessize alma kalktıysa işaret silinir.
+                    self._remote_mute_day = now.date() if (muted and not actor.is_local) else None
         if changed:
             log_event(self._logger, "gunluk_sessize_alma", etkin=muted)
             self._wake()

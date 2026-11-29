@@ -1,13 +1,20 @@
-"""Yerel panel sunucusu testleri (Faz 10.3 / 10.5).
+"""Yerel panel sunucusu testleri (Faz 10.3 / 10.5; Faz 11 ağ çekirdeği).
 
 Gerçek sunucu yalnız 127.0.0.1 üzerinde, işletim sisteminin verdiği boş kapıda
 (0) açılır; her istemci çağrısı zaman aşımlıdır ve her sunucu ``addCleanup`` ile
 durdurulur. Gerçek ses çalınmaz, eşgüdüm için uyku kullanılmaz.
+
+Faz 11 ağ davranışı da GERİ DÖNGÜDE sınanır: ağ dinleyicisi sınama kancasıyla
+127.0.0.1'in boş bir kapısında açılır, bağlantının "karşı adresi" enjekte
+edilir (bkz. ``NetworkMixin``). 127.0.0.1 dışında hiçbir adres dinlenmez.
 """
 
 from __future__ import annotations
 
+import ast
 from dataclasses import replace
+from datetime import datetime
+import errno
 import http.client
 import json
 import logging
@@ -19,12 +26,18 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from urllib.parse import urlencode
 
 from okul_zili import remote_access, remote_panel
 from okul_zili.remote_access import (
+    RISK_TEXT_VERSION,
+    SCOPE_LIST,
+    SCOPE_LOCAL,
+    SCOPE_NETWORK,
     PanelThrottle,
     RemoteAccessRepository,
+    RemoteAccessSettings,
     SessionStore,
     generate_password,
 )
@@ -36,6 +49,8 @@ from tests.test_services import ServiceTestCase
 TIMEOUT = 5.0
 HOST = "127.0.0.1"
 PASSWORD = "dogru-parola-2026"
+# Sınamalarda panelin "seçili ağ adresi" (uydurma; bu adres gerçekte dinlenmez).
+LAN = "192.168.1.10"
 XSS = "<script>alert(1)</script>\"'&"
 
 SECURITY_HEADERS = {
@@ -357,14 +372,18 @@ class LoginTests(PanelTestCase):
         self.clock.advance(3)
         self.assertEqual("/", self.post("/giris", {"parola": PASSWORD}).header("location"))
 
-    def test_global_lockout_refuses_logins_and_raises_alarm(self) -> None:
+    def test_network_lockout_raises_alarm_but_never_locks_this_computer(self) -> None:
+        # Faz 11 (K6): ağ adreslerinin hatalı denemeleri ağ kilidini kurar ve uyarı
+        # üretir; zil bilgisayarının kendi girişi bundan etkilenmez. Tanınmayan
+        # ağ adresinin kilitlendiği NetworkAccessTests içinde sınanır.
         for index in range(11):
             self.throttle.attempt(f"10.0.0.{index}", lambda: False)
-        reply = self.post("/giris", {"parola": PASSWORD})
-        self.assertEqual("/giris?m=kilitli", reply.header("location"))
-        self.assertIsNone(reply.header("set-cookie"))
-        self.assertEqual([], self.repository.verified)
         self.assertTrue(self.server.throttle.take_global_alarm())
+        self.assertGreater(self.throttle.global_lockout_remaining, 0)
+        self.assertGreater(self.throttle.wait_seconds("10.0.0.200"), 0)
+        reply = self.post("/giris", {"parola": PASSWORD})
+        self.assertEqual("/", reply.header("location"))
+        self.assertIsNotNone(reply.header("set-cookie"))
         self.assertIn("geçici olarak kapatıldı", self.request("GET", "/giris?m=kilitli").text)
 
     def test_single_address_brute_force_over_http_raises_client_alarm(self) -> None:
@@ -802,6 +821,1487 @@ class AccessControlTests(PanelTestCase):
         self.assertTrue(inner.verify_request(None, ("127.0.0.1", 5000)))
 
 
+class NetworkRepository(FakeRepository):
+    """Ağ ayarı taşıyan sahte depo: ``PanelServer`` ayarı her bağlantıda canlı okur."""
+
+    def __init__(
+        self,
+        scope: str = SCOPE_NETWORK,
+        allowlist: tuple[str, ...] = (),
+        bind_address: str = LAN,
+    ) -> None:
+        super().__init__()
+        self.settings = RemoteAccessSettings(
+            enabled=True,
+            scope=scope,
+            allowlist=tuple(allowlist),
+            bind_address=bind_address,
+            consent_version=RISK_TEXT_VERSION,
+            consent_at="2026-11-28T10:00:00+03:00",
+        )
+
+    @property
+    def effective_scope(self) -> str:
+        return remote_access.effective_scope(self.settings)
+
+    def change(self, **changes: object) -> None:
+        self.settings = replace(self.settings, **changes)  # type: ignore[arg-type]
+
+
+class NetworkMixin(PanelMixin):
+    """Ağ davranışını GERİ DÖNGÜDE sınar.
+
+    Bu makinede 127.0.0.1 dışında hiçbir adres dinlenmez: ``network_bind``
+    kancası ağ dinleyicisini 127.0.0.1'in boş bir kapısında açar,
+    ``peer_resolver`` o dinleyiciye gelen bağlantının "karşı adresini"
+    ``self.peer`` olarak bildirir, ``address_lister`` bu bilgisayarın
+    adreslerini ``self.present`` listesinden verir.
+    """
+
+    def network_options(self) -> dict[str, object]:
+        self.peer = "192.168.1.20"
+        self.present: object = [LAN]
+        self.bind_error: OSError | None = None
+        self.bind_requests: list[tuple[str, int]] = []
+        return dict(
+            network_bind=self._bind,
+            peer_resolver=self._resolve,
+            address_lister=self._list_addresses,
+            network_retry_seconds=0.0,
+        )
+
+    def _bind(self, host: str, port: int) -> tuple[str, int]:
+        self.bind_requests.append((host, port))
+        if self.bind_error is not None:
+            raise self.bind_error
+        return (HOST, 0)
+
+    def _resolve(self, address: tuple, listener: str) -> str:
+        return self.peer if listener == remote_panel.LISTENER_NETWORK else str(address[0])
+
+    def _list_addresses(self) -> object:
+        # ``None`` = adres tablosu okunamadı; boş demet = okundu, okul ağı adresi yok.
+        if isinstance(self.present, Exception):
+            raise self.present
+        if self.present is None:
+            return None
+        return tuple(self.present)  # type: ignore[arg-type]
+
+    @property
+    def lan_port(self) -> int:
+        url = self.server.network_url  # type: ignore[attr-defined]
+        assert url is not None, self.server.network_state  # type: ignore[attr-defined]
+        return int(url.rsplit(":", 1)[1])
+
+    @property
+    def lan_origin(self) -> str:
+        return f"http://{self.server.network_state.address}:{self.lan_port}"  # type: ignore[attr-defined]
+
+    def lan_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+        host: object = _UNSET,
+        cookie: str | None = None,
+    ) -> Reply:
+        port = self.lan_port
+        sent = dict(headers or {})
+        if host is _UNSET:
+            sent["Host"] = self.lan_origin[len("http://") :]
+        elif host is not None:
+            sent["Host"] = str(host)
+        if cookie is not None:
+            sent["Cookie"] = cookie
+        connection = http.client.HTTPConnection(HOST, port, timeout=TIMEOUT)
+        try:
+            connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+            for name, value in sent.items():
+                connection.putheader(name, value)
+            if body is not None:
+                connection.putheader("Content-Length", str(len(body)))
+            connection.endheaders(body)
+            response = connection.getresponse()
+            return Reply(response.status, response.getheaders(), response.read())
+        finally:
+            connection.close()
+
+    def lan_post(
+        self,
+        path: str,
+        fields: dict[str, str],
+        *,
+        cookie: str | None = None,
+        origin: object = _UNSET,
+        headers: dict[str, str] | None = None,
+    ) -> Reply:
+        sent = {"Content-Type": "application/x-www-form-urlencoded", **(headers or {})}
+        if origin is _UNSET:
+            sent["Origin"] = self.lan_origin
+        elif origin is not None:
+            sent["Origin"] = str(origin)
+        return self.lan_request(
+            "POST", path, body=urlencode(fields).encode("ascii"), headers=sent, cookie=cookie
+        )
+
+    def lan_raw(self, data: bytes, port: int | None = None) -> bytes:
+        with socket.create_connection((HOST, port or self.lan_port), timeout=TIMEOUT) as client:
+            client.settimeout(TIMEOUT)
+            chunks: list[bytes] = []
+            try:
+                client.sendall(data)
+            except ConnectionError:
+                return b""
+            while True:
+                try:
+                    chunk = client.recv(4096)
+                except ConnectionError:
+                    break
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            return b"".join(chunks)
+
+    def lan_login(self) -> str:
+        reply = self.lan_post("/giris", {"parola": PASSWORD})
+        self.assertEqual("/", reply.header("location"))  # type: ignore[attr-defined]
+        return (reply.header("set-cookie") or "").split(";")[0]
+
+    def wait_for(self, condition, message: str = "koşul gerçekleşmedi") -> None:
+        """Sunucunun bakım döngüsünü (0,2 sn) süre sınırıyla bekler."""
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            if condition():
+                return
+            threading.Event().wait(0.02)
+        self.fail(message)  # type: ignore[attr-defined]
+
+    def assert_port_closed(self, port: int) -> None:
+        with self.assertRaises(OSError):  # type: ignore[attr-defined]
+            socket.create_connection((HOST, port), timeout=0.5).close()
+
+
+class NetworkPanelCase(NetworkMixin, unittest.TestCase):
+    SCOPE = SCOPE_NETWORK
+    ALLOWLIST: tuple[str, ...] = ()
+    OPTIONS: dict[str, object] = {}
+
+    def setUp(self) -> None:
+        self.service = FakeService()
+        self.repository = NetworkRepository(self.SCOPE, self.ALLOWLIST)
+        self.clock = ManualClock()
+        self.throttle = PanelThrottle(clock=self.clock)
+        self.sessions = SessionStore(clock=self.clock)
+        options = {**self.network_options(), **self.OPTIONS}
+        self.server = self.start_panel(
+            self.service,
+            self.repository,
+            throttle=self.throttle,
+            sessions=self.sessions,
+            clock=self.clock,
+            **options,
+        )
+
+
+class NetworkListenerTests(NetworkPanelCase):
+    def test_network_listener_uses_the_selected_address_and_the_same_port(self) -> None:
+        state = self.server.network_state
+        self.assertEqual(remote_panel.NETWORK_LISTENING, state.code)
+        self.assertTrue(state.listening)
+        self.assertFalse(state.failed)
+        self.assertEqual(LAN, state.address)
+        # Bağlanma isteği yöneticinin seçtiği adrese ve yerel dinleyiciyle AYNI kapıya yapılır.
+        self.assertEqual([(LAN, self.port)], self.bind_requests)
+        self.assertEqual(f"http://{LAN}:{self.lan_port}", self.server.network_url)
+        self.assertEqual((self.server.network_url, f"http://{HOST}:{self.port}"), self.server.urls)
+        self.assertEqual(f"http://{HOST}:{self.port}", self.server.url)
+        self.assertEqual(SCOPE_NETWORK, self.server.scope)
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+        self.assertEqual(200, self.request("GET", "/giris").status)
+        records = self.log_records("panel_baslatildi")
+        self.assertEqual(2, len(records))
+        self.assertEqual(["ag"], [item["dinleyici"] for item in records if "dinleyici" in item])
+
+    def test_wildcard_address_is_never_bound(self) -> None:
+        # İkinci engel: kanca joker adres döndürse bile soket açılmaz.
+        for wildcard in ("0.0.0.0", "", "::"):
+            with self.subTest(wildcard=wildcard):
+                logger = logging.Logger("okul-zili-panel-test-joker")
+                server = PanelServer(
+                    self.service,
+                    NetworkRepository(),
+                    logger,
+                    port=0,
+                    network_bind=lambda host, port, wildcard=wildcard: (wildcard, 0),
+                    address_lister=lambda: (LAN,),
+                )
+                self.addCleanup(server.stop)
+                self.assertTrue(server.start())
+                self.assertEqual(remote_panel.NETWORK_ERROR, server.network_state.code)
+                self.assertIsNone(server.network_url)
+                self.assertIsNone(server._net_server)
+                server.stop()
+        source = Path(remote_panel.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        constants = [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and node.value == "0.0.0.0"
+        ]
+        self.assertEqual(1, len(constants))  # yalnız yukarıdaki ret denetimi
+        self.assertNotIn("AF_INET6", source)
+        self.assertNotIn("INADDR_ANY", source)
+
+    def test_local_scope_opens_no_network_listener(self) -> None:
+        for repository in (FakeRepository(), NetworkRepository(SCOPE_LOCAL)):
+            with self.subTest(repository=type(repository).__name__):
+                logger = logging.Logger("okul-zili-panel-test-yerel")
+                calls: list[tuple[str, int]] = []
+                server = PanelServer(
+                    self.service,
+                    repository,  # type: ignore[arg-type]
+                    logger,
+                    port=0,
+                    network_bind=lambda host, port: calls.append((host, port)) or (HOST, 0),
+                    address_lister=lambda: (LAN,),
+                    network_retry_seconds=0.0,
+                )
+                self.addCleanup(server.stop)
+                self.assertTrue(server.start())
+                threading.Event().wait(0.5)  # bakım döngüsü birkaç tur dönsün
+                self.assertEqual(remote_panel.NETWORK_OFF, server.network_state.code)
+                self.assertIsNone(server.network_url)
+                self.assertEqual((server.url,), server.urls)
+                self.assertEqual(SCOPE_LOCAL, server.scope)
+                self.assertEqual([], calls)
+                self.assertIsNone(server._net_server)
+                server.stop()
+
+    def test_network_scope_without_prerequisites_stays_local(self) -> None:
+        # Etkin kapsam hesabı sunucuda da geçerlidir: onay yok / adres geçersiz → ağ yok.
+        cases = [
+            dict(consent_version=0, consent_at=""),
+            dict(consent_version=RISK_TEXT_VERSION + 1),
+            dict(bind_address=""),
+            dict(bind_address="0.0.0.0"),
+            dict(bind_address="8.8.8.8"),
+            dict(scope=SCOPE_LIST, allowlist=()),
+            dict(scope=SCOPE_LIST, allowlist=("8.8.8.8",)),
+            dict(scope="herkes"),
+        ]
+        for changes in cases:
+            with self.subTest(changes=changes):
+                repository = NetworkRepository()
+                repository.change(**changes)
+                server = PanelServer(
+                    self.service,
+                    repository,
+                    logging.Logger("okul-zili-panel-test-eksik"),
+                    port=0,
+                    network_bind=lambda host, port: (HOST, 0),
+                    address_lister=lambda: (LAN,),
+                )
+                self.addCleanup(server.stop)
+                self.assertTrue(server.start())
+                self.assertEqual(remote_panel.NETWORK_OFF, server.network_state.code)
+                self.assertEqual(SCOPE_LOCAL, server.scope)
+                self.assertFalse(server._decide("192.168.1.20", remote_panel.LISTENER_NETWORK).allowed)
+                server.stop()
+
+    def test_stop_closes_both_listeners_and_restart_reopens_them(self) -> None:
+        local_port, lan_port = self.port, self.lan_port
+        self.server.stop()
+        self.assert_port_closed(local_port)
+        self.assert_port_closed(lan_port)
+        self.assertEqual(remote_panel.NETWORK_OFF, self.server.network_state.code)
+        self.assertIsNone(self.server.network_url)
+        self.assertEqual(0, self.server.active_connections)
+        self.assertTrue(self.server.start(), self.server.last_error)
+        self.assertTrue(self.server.network_state.listening)
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+
+    def test_disabled_setting_closes_the_network_listener(self) -> None:
+        lan_port = self.lan_port
+        self.repository.panel_enabled = False
+        self.wait_for(lambda: self.server.network_state.code == remote_panel.NETWORK_OFF)
+        self.assert_port_closed(lan_port)
+        self.assertEqual(503, self.request("GET", "/giris").status)
+
+
+class NetworkAccessTests(NetworkPanelCase):
+    def test_lan_client_logs_in_acts_and_is_recorded(self) -> None:
+        self.assertIsNone(self.server.take_remote_login())
+        cookie = self.lan_login()
+        panel = self.lan_request("GET", "/", cookie=cookie)
+        self.assertEqual(200, panel.status)
+        self.assert_security_headers(panel)
+        self.assertIn("okul ağındaki cihazlardan erişilir", panel.text)
+        self.assertIn("bağlantı şifresizdir", panel.text)
+        self.assertNotIn("yalnız bu bilgisayardan", panel.text)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', panel.text).group(1)  # type: ignore[union-attr]
+        sound = remote_panel.safe_sound_ids()[0]
+        done = self.lan_post("/eylem/zil", {"csrf": csrf, "ses": sound}, cookie=cookie)
+        self.assertEqual("/", done.header("location"))
+        call = self.service.calls[-1]
+        self.assertEqual("ring", call[0])
+        self.assertEqual(("nobetci", "panel", "192.168.1.20"), (call[1].role, call[1].label, call[1].origin))
+        self.assertFalse(call[1].is_local)
+        # Günlükte ve yerel görünürlükte adres soketin karşı adresidir.
+        login = [item for item in self.log_records("panel_giris") if item["sonuc"] == "tamam"]
+        self.assertEqual(["192.168.1.20"], [item["kaynak"] for item in login])
+        event = self.server.take_remote_login()
+        self.assertEqual(("192.168.1.20", "giris", True), (event.client, event.what, event.ok))
+        self.assertIsNotNone(datetime.fromisoformat(event.when).tzinfo)
+        self.assertIsNone(self.server.take_remote_login())
+        self.assertEqual("192.168.1.20", self.server.last_remote_login.client)
+        action = self.server.last_remote_action
+        self.assertEqual(("192.168.1.20", "zil", True, "nobetci"), (action.client, action.what, action.ok, action.role))
+        # Oturum adrese bağlıdır: aynı çerez başka adresten geçmez.
+        self.peer = "192.168.1.21"
+        self.assertEqual(303, self.lan_request("GET", "/", cookie=cookie).status)
+        self.assertEqual(401, self.lan_request("GET", "/durum.json", cookie=cookie).status)
+
+    def test_two_first_logins_in_one_polling_interval_are_both_reported(self) -> None:
+        # Uygulama saniyede bir yoklar; aynı saniyede giren iki adres de bildirilmelidir.
+        self.lan_login()
+        self.peer = "192.168.1.21"
+        self.lan_login()
+        taken = [self.server.take_remote_login() for _ in range(3)]
+        self.assertEqual(["192.168.1.20", "192.168.1.21"], [item.client for item in taken[:2]])
+        self.assertIsNone(taken[2])
+        # Kuyruk sınırlıdır: çok sayıda adres belleği büyütmez.
+        for index in range(remote_panel.MAX_PENDING_REMOTE_LOGINS + 5):
+            self.server._note_remote_login(f"192.168.9.{index + 1}")
+        drained = 0
+        while self.server.take_remote_login() is not None:
+            drained += 1
+        self.assertEqual(remote_panel.MAX_PENDING_REMOTE_LOGINS, drained)
+
+    def test_first_remote_login_is_flagged_once_per_address(self) -> None:
+        self.lan_login()
+        self.assertEqual("192.168.1.20", self.server.take_remote_login().client)
+        self.lan_login()
+        self.assertIsNone(self.server.take_remote_login())  # aynı adres yeniden bildirilmez
+        self.peer = "192.168.1.21"
+        self.lan_login()
+        self.assertEqual("192.168.1.21", self.server.take_remote_login().client)
+        # Bu bilgisayardan giriş "uzak giriş" değildir.
+        self.assertEqual("/", self.post("/giris", {"parola": PASSWORD}).header("location"))
+        self.assertIsNone(self.server.take_remote_login())
+        self.assertEqual("192.168.1.21", self.server.last_remote_login.client)
+
+    def test_local_footer_and_local_actions_are_not_remote(self) -> None:
+        cookie, csrf = self.open_session()
+        page = self.request("GET", "/", cookie=cookie)
+        self.assertIn("okul ağındaki cihazlardan erişilir", page.text)  # kapsam ağ: sayfa bunu söyler
+        self.post("/eylem/durdur", {"csrf": csrf}, cookie=cookie)
+        self.assertIsNone(self.server.last_remote_action)
+
+    def test_refused_peer_is_closed_before_any_http_parsing(self) -> None:
+        request = f"GET /giris HTTP/1.1\r\nHost: {LAN}:{self.lan_port}\r\n\r\n".encode()
+        for peer in ("8.8.8.8", "100.64.0.9", "169.254.3.3", "1.2.3.4", "", "::1", "0127.0.0.1"):
+            with self.subTest(peer=peer):
+                self.peer = peer
+                self.assertEqual(b"", self.lan_raw(request))
+                # HTTP olmayan girdi de yanıtsız kapanır: ayrıştırıcıya hiç ulaşılmaz.
+                self.assertEqual(b"", self.lan_raw(b"\x16\x03\x01\x00\xa5\x01\x00\x00"))
+                self.assertEqual(b"", self.lan_raw(b""))
+        self.assertEqual([], self.log_records("panel_istek_reddi"))
+        self.assertEqual([], self.log_records("panel_giris"))
+        refused = self.log_records("panel_baglanti_reddi")
+        self.assertTrue(refused)
+        self.assertEqual({"adres"}, {item["neden"] for item in refused})
+        self.assertLessEqual({item["ayrinti"] for item in refused}, {"ag_disi", "adres_gecersiz"})
+        self.assertEqual([], self.service.calls)
+        self.assertEqual(0, self.sessions.count())
+        # Aynı anda izinli adres hizmet alır.
+        self.peer = "192.168.1.20"
+        self.assertTrue(self.lan_raw(request).startswith(b"HTTP/1.0 200 "))
+
+    def test_loopback_peer_on_the_network_listener_is_refused(self) -> None:
+        # Ağ dinleyicisine geri döngü adresiyle gelen bağlantı sahte/yanlış yönlenmiştir.
+        self.peer = "127.0.0.1"
+        self.assertEqual(
+            b"", self.lan_raw(f"GET /giris HTTP/1.1\r\nHost: {LAN}:{self.lan_port}\r\n\r\n".encode())
+        )
+        self.assertEqual("dinleyici", self.log_records("panel_baglanti_reddi")[-1]["ayrinti"])
+        self.assertEqual(200, self.request("GET", "/giris").status)
+        # Yerel dinleyici de ağ adresli bağlantıyı kabul etmez.
+        self.assertFalse(self.server._decide("192.168.1.20", remote_panel.LISTENER_LOCAL).allowed)
+
+    def test_forwarding_headers_are_ignored_for_refused_peers(self) -> None:
+        # K2: genel adresli istemci, "ben yerelim" diyen başlıklarla içeri giremez.
+        self.peer = "8.8.8.8"
+        for name, value in (
+            ("X-Forwarded-For", "127.0.0.1"),
+            ("X-Forwarded-For", "192.168.1.20, 127.0.0.1"),
+            ("Forwarded", "for=127.0.0.1;proto=http"),
+            ("X-Real-IP", "192.168.1.20"),
+            ("X-Client-IP", "127.0.0.1"),
+            ("Client-IP", "127.0.0.1"),
+            ("True-Client-IP", "10.0.0.1"),
+        ):
+            with self.subTest(header=name, value=value):
+                data = (
+                    f"GET /giris HTTP/1.1\r\nHost: {LAN}:{self.lan_port}\r\n{name}: {value}\r\n\r\n"
+                ).encode()
+                self.assertEqual(b"", self.lan_raw(data))
+
+    def test_forwarding_headers_do_not_change_the_recorded_client(self) -> None:
+        forged = {
+            "X-Forwarded-For": "127.0.0.1",
+            "Forwarded": "for=127.0.0.1",
+            "X-Real-IP": "127.0.0.1",
+        }
+        # İzinli istemcinin başlıkları yok sayılır: günlük, oturum ve deneme sayacı
+        # soketin karşı adresini kullanır.
+        for _ in range(remote_access.PANEL_FREE_FAILURES):
+            reply = self.lan_post("/giris", {"parola": "yanlis-tahmin"}, headers=forged)
+            self.assertEqual("/giris?m=hatali", reply.header("location"))
+        self.assertEqual({"192.168.1.20"}, {item["kaynak"] for item in self.log_records("panel_giris")})
+        self.assertGreater(self.throttle.wait_seconds("192.168.1.20"), 0)
+        self.assertEqual(0, self.throttle.wait_seconds("127.0.0.1"))
+        # Bekleme ağ adresine yazıldı; bu bilgisayardan giriş etkilenmedi.
+        self.assertEqual("/", self.post("/giris", {"parola": PASSWORD}).header("location"))
+        # Yerel dinleyicide de başlık adresi değiştirmez (yerel istemci "dışarıdan" sayılmaz).
+        page = self.request("GET", "/giris", headers={"X-Forwarded-For": "8.8.8.8"})
+        self.assertEqual(200, page.status)
+        source = Path(remote_panel.__file__).read_text(encoding="utf-8").lower()
+        for header in ('"x-forwarded-for"', '"forwarded"', '"x-real-ip"'):
+            self.assertNotIn(header, source)
+
+    def test_host_allowlist_is_per_listener(self) -> None:
+        lan_port, port = self.lan_port, self.port
+        self.assertEqual(200, self.lan_request("GET", "/giris", host=f"{LAN}:{lan_port}").status)
+        for host in (
+            f"127.0.0.1:{lan_port}",
+            f"localhost:{lan_port}",
+            LAN,
+            f"{LAN}:{lan_port + 1}",
+            f"{LAN}:80",
+            f"192.168.1.11:{lan_port}",
+            f"saldirgan.example:{lan_port}",
+            f"{LAN}.saldirgan.example:{lan_port}",
+            None,
+        ):
+            with self.subTest(listener="ag", host=host):
+                reply = self.lan_request("GET", "/giris", host=host)
+                self.assertEqual(421, reply.status)
+                self.assertEqual(b"", reply.body)
+        self.assertEqual(200, self.request("GET", "/giris", host=f"127.0.0.1:{port}").status)
+        self.assertEqual(200, self.request("GET", "/giris", host=f"localhost:{port}").status)
+        for host in (f"{LAN}:{port}", f"{LAN}:{lan_port}", f"saldirgan.example:{port}"):
+            with self.subTest(listener="yerel", host=host):
+                self.assertEqual(421, self.request("GET", "/giris", host=host).status)
+
+    def test_origin_must_match_the_network_address(self) -> None:
+        for origin in (
+            f"http://127.0.0.1:{self.lan_port}",
+            f"http://localhost:{self.lan_port}",
+            f"https://{LAN}:{self.lan_port}",
+            "http://saldirgan.example",
+            "null",
+            None,
+        ):
+            with self.subTest(origin=origin):
+                reply = self.lan_post("/giris", {"parola": PASSWORD}, origin=origin)
+                self.assertEqual(403, reply.status)
+        self.assertEqual([], self.repository.verified)
+        self.assertEqual("/", self.lan_post("/giris", {"parola": PASSWORD}).header("location"))
+
+    def test_own_lan_address_is_this_computer(self) -> None:
+        # Zil bilgisayarının kendi tarayıcısı ağ adresini yazarsa karşı adres
+        # panelin kendi adresidir: her kapsamda izinli, deneme sayacında "yerel".
+        self.repository.change(scope=SCOPE_LIST, allowlist=("192.168.1.99",))
+        self.peer = LAN
+        for _ in range(remote_access.PANEL_FREE_FAILURES):
+            self.assertEqual(
+                "/giris?m=hatali", self.lan_post("/giris", {"parola": "yanlis"}).header("location")
+            )
+        self.assertGreater(self.throttle.wait_seconds("127.0.0.1"), 0)
+        self.assertEqual("/giris?m=bekle", self.post("/giris", {"parola": PASSWORD}).header("location"))
+        self.clock.advance(3)
+        self.lan_login()
+        self.assertIsNone(self.server.take_remote_login())
+        self.assertFalse(self.throttle.is_recognized(LAN))
+
+    def test_network_lock_blocks_unknown_addresses_but_not_this_computer(self) -> None:
+        # K6: dağıtık hatalı denemeler ağ kilidini kurar; zil bilgisayarının kendi
+        # girişi ve daha önce giriş yapmış adres kilitlenmez.
+        known = self.lan_login()
+        self.assertTrue(known)
+        for index in range(remote_access.GLOBAL_FAILURE_LIMIT + 1):
+            self.throttle.attempt(f"10.0.0.{index + 1}", lambda: False)
+        self.assertTrue(self.server.throttle.take_global_alarm())
+        attempts = len(self.repository.verified)
+        self.peer = "192.168.1.77"
+        blocked = self.lan_post("/giris", {"parola": PASSWORD})
+        self.assertEqual("/giris?m=kilitli", blocked.header("location"))
+        self.assertIsNone(blocked.header("set-cookie"))
+        self.assertEqual(attempts, len(self.repository.verified))
+        self.assertIn("geçici olarak kapatıldı", self.lan_request("GET", "/giris?m=kilitli").text)
+        self.assertEqual("/", self.post("/giris", {"parola": PASSWORD}).header("location"))
+        self.peer = "192.168.1.20"
+        self.assertEqual("/", self.lan_post("/giris", {"parola": PASSWORD}).header("location"))
+
+    def test_one_address_cannot_lock_out_another_over_http(self) -> None:
+        self.peer = "192.168.1.66"
+        failures = 0
+        for _ in range(400):
+            location = self.lan_post("/giris", {"parola": "yanlis-tahmin"}).header("location")
+            failures += location == "/giris?m=hatali"
+            if failures >= remote_access.SUSTAINED_FAILURE_LIMIT + 2:
+                break
+            self.clock.advance(max(1, self.throttle.wait_seconds(self.peer)))
+        self.assertGreaterEqual(failures, remote_access.SUSTAINED_FAILURE_LIMIT + 2)
+        self.assertTrue(self.throttle.take_sustained_alarm())
+        self.assertEqual(
+            "/giris?m=kilitli", self.lan_post("/giris", {"parola": PASSWORD}).header("location")
+        )
+        self.assertEqual(0, self.throttle.global_lockout_remaining)
+        self.peer = "192.168.1.20"
+        self.assertEqual("/", self.lan_post("/giris", {"parola": PASSWORD}).header("location"))
+
+
+class AllowlistScopeTests(NetworkPanelCase):
+    SCOPE = SCOPE_LIST
+    ALLOWLIST = ("192.168.1.20", "192.168.5.0/24")
+
+    def test_only_listed_addresses_are_served(self) -> None:
+        request = f"GET /giris HTTP/1.1\r\nHost: {LAN}:{self.lan_port}\r\n\r\n".encode()
+        for peer, served in (
+            ("192.168.1.20", True),
+            ("192.168.5.1", True),
+            ("192.168.5.254", True),
+            ("192.168.1.21", False),
+            ("192.168.6.1", False),
+            ("10.0.0.1", False),
+            ("8.8.8.8", False),
+        ):
+            with self.subTest(peer=peer):
+                self.peer = peer
+                answer = self.lan_raw(request)
+                self.assertEqual(served, answer.startswith(b"HTTP/1.0 200 "), answer[:40])
+                if not served:
+                    self.assertEqual(b"", answer)
+        records = self.log_records("panel_baglanti_reddi")
+        reasons = {item["ayrinti"] for item in records}
+        self.assertEqual({"liste_disi", "ag_disi"}, reasons)
+        # Ret kaydı kapıyı kimin çaldığını söyler (kaynak adres).
+        self.assertEqual(
+            {"192.168.1.21", "192.168.6.1", "10.0.0.1", "8.8.8.8"},
+            {item.get("kaynak") for item in records},
+        )
+        # Bu bilgisayar listede olmasa da her zaman izinlidir.
+        self.assertEqual(200, self.request("GET", "/giris").status)
+
+    def test_unlisted_peer_cannot_borrow_a_listed_address_from_headers(self) -> None:
+        self.peer = "192.168.1.21"
+        data = (
+            f"GET /giris HTTP/1.1\r\nHost: {LAN}:{self.lan_port}\r\n"
+            "X-Forwarded-For: 192.168.1.20\r\nForwarded: for=192.168.1.20\r\n"
+            "X-Real-IP: 192.168.1.20\r\n\r\n"
+        ).encode()
+        self.assertEqual(b"", self.lan_raw(data))
+
+    def test_footer_names_the_list_scope(self) -> None:
+        cookie = self.lan_login()
+        page = self.lan_request("GET", "/", cookie=cookie)
+        self.assertIn("yalnız izin verilen adreslerden erişilir", page.text)
+
+    def test_narrowing_the_list_closes_sessions_of_addresses_no_longer_allowed(self) -> None:
+        keep = self.sessions.create("192.168.1.20")
+        drop = self.sessions.create("192.168.5.7")
+        local = self.sessions.create(HOST)
+        self.repository.change(allowlist=("192.168.1.20",))
+        self.server.apply_access_change()
+        self.assertIsNone(self.sessions.get(drop.session_id, "192.168.5.7"))
+        self.assertIsNotNone(self.sessions.get(keep.session_id, "192.168.1.20"))
+        self.assertIsNotNone(self.sessions.get(local.session_id, HOST))
+        # Çerezi elinde tutan eski adres bağlantı düzeyinde de reddedilir.
+        self.peer = "192.168.5.7"
+        cookie = f"oz_panel={drop.session_id}"
+        self.assertEqual(
+            b"",
+            self.lan_raw(
+                f"GET / HTTP/1.1\r\nHost: {LAN}:{self.lan_port}\r\nCookie: {cookie}\r\n\r\n".encode()
+            ),
+        )
+        self.assertTrue(self.server.network_state.listening)
+
+    def test_apply_access_change_reports_the_number_of_closed_sessions(self) -> None:
+        # Başlatılmamış sunucuda bakım döngüsü yoktur: dönüş değeri kesindir.
+        repository = NetworkRepository(SCOPE_LIST, self.ALLOWLIST)
+        server = PanelServer(
+            FakeService(), repository, logging.Logger("okul-zili-panel-test-sayim"), port=0
+        )
+        for client in ("192.168.1.20", "192.168.5.7", "192.168.5.8", HOST):
+            server.sessions.create(client)
+        self.assertEqual(0, server.apply_access_change())
+        repository.change(allowlist=("192.168.1.20",))
+        self.assertEqual(2, server.apply_access_change())
+        self.assertEqual({"192.168.1.20", HOST}, set(server.sessions.clients()))
+        repository.change(scope=SCOPE_LOCAL)
+        self.assertEqual(1, server.apply_access_change())
+        self.assertEqual((HOST,), server.sessions.clients())
+        repository.change(scope="herkes")
+        self.assertEqual(0, server.apply_access_change())
+        self.assertEqual((HOST,), server.sessions.clients())
+
+    def test_setting_change_is_applied_without_an_explicit_call(self) -> None:
+        # Uygulama ``apply_access_change`` çağırmasa da bakım döngüsü uygular.
+        drop = self.sessions.create("192.168.5.7")
+        local = self.sessions.create(HOST)
+        lan_port = self.lan_port
+        self.repository.change(scope=SCOPE_LOCAL)
+        self.wait_for(lambda: self.server.network_state.code == remote_panel.NETWORK_OFF)
+        self.wait_for(lambda: self.sessions.count() == 1)
+        self.assert_port_closed(lan_port)
+        self.assertIsNone(self.sessions.get(drop.session_id, "192.168.5.7"))
+        self.assertIsNotNone(self.sessions.get(local.session_id, HOST))
+        self.assertEqual(200, self.request("GET", "/giris").status)
+        page = self.request("GET", "/", cookie=f"oz_panel={local.session_id}")
+        self.assertIn("yalnız bu bilgisayardan erişilir", page.text)
+        # Kapsam yeniden açılınca dinleyici kendiliğinden geri gelir.
+        self.repository.change(scope=SCOPE_NETWORK)
+        self.wait_for(lambda: self.server.network_state.listening)
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+
+    def test_open_connection_of_a_removed_address_is_closed(self) -> None:
+        self.peer = "192.168.5.7"
+        held = socket.create_connection((HOST, self.lan_port), timeout=TIMEOUT)
+        self.addCleanup(held.close)
+        held.settimeout(TIMEOUT)
+        held.sendall(b"GET / HTTP/1.1\r\n")
+        self.wait_for(lambda: self.server.active_connections == 1)
+        self.repository.change(allowlist=("192.168.1.20",))
+        self.server.apply_access_change()
+        try:
+            self.assertEqual(b"", held.recv(4096))
+        except ConnectionError:
+            pass
+        self.wait_for(lambda: self.server.active_connections == 0)
+
+    def test_changing_the_bind_address_moves_the_listener(self) -> None:
+        old_port = self.lan_port
+        self.present = [LAN, "192.168.1.11"]
+        self.repository.change(bind_address="192.168.1.11")
+        self.server.apply_access_change()
+        state = self.server.network_state
+        self.assertTrue(state.listening)
+        self.assertEqual("192.168.1.11", state.address)
+        self.assertEqual(("192.168.1.11", self.port), self.bind_requests[-1])
+        self.assertNotEqual(old_port, 0)
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+        self.assertEqual(421, self.lan_request("GET", "/giris", host=f"{LAN}:{self.lan_port}").status)
+
+
+class ConnectionLimitTests(NetworkMixin, unittest.TestCase):
+    def make(self, **options: object) -> PanelServer:
+        self.repository = NetworkRepository()
+        self.server = self.start_panel(
+            FakeService(), self.repository, **{**self.network_options(), **options}
+        )
+        return self.server
+
+    def hold(self, port: int) -> socket.socket:
+        """Başlığı yarım bırakılmış (yuvayı tutan) bağlantı açar."""
+        client = socket.create_connection((HOST, port), timeout=TIMEOUT)
+        self.addCleanup(client.close)
+        client.settimeout(TIMEOUT)
+        client.sendall(b"GET / HTTP/1.1\r\n")
+        return client
+
+    def lan_get(self) -> bytes:
+        return self.lan_raw(f"GET /giris HTTP/1.1\r\nHost: {LAN}:{self.lan_port}\r\n\r\n".encode())
+
+    def test_defaults(self) -> None:
+        self.assertEqual(4, remote_panel.MAX_CONNECTIONS_PER_CLIENT)
+        self.assertLess(remote_panel.MAX_NETWORK_CONNECTIONS, remote_panel.MAX_CONNECTIONS)
+        server = self.make()
+        self.assertEqual(remote_panel.MAX_CONNECTIONS_PER_CLIENT, server._max_per_client)
+        self.assertEqual(remote_panel.MAX_NETWORK_CONNECTIONS, server._max_network)
+        self.assertEqual(remote_panel.MAX_CONNECTIONS, server._max_connections)
+
+    def test_one_address_is_limited_without_affecting_others(self) -> None:
+        self.make(request_timeout=60.0, read_timeout=60.0)
+        limit = remote_panel.MAX_CONNECTIONS_PER_CLIENT
+        for _ in range(limit):
+            self.hold(self.lan_port)
+        self.wait_for(lambda: self.server.active_connections == limit)
+        extra = parse_raw(self.lan_get())
+        self.assertEqual(503, extra.status)
+        self.assertEqual("3", extra.header("retry-after"))
+        self.assertIn("meşgul", extra.text)
+        self.assertEqual(limit, self.server.active_connections)
+        refused = self.log_records("panel_baglanti_reddi")
+        self.assertEqual([("sinir", "adres_basi")], [(item["neden"], item["ayrinti"]) for item in refused])
+        # Başka bir adres ve bu bilgisayar hizmet almaya devam eder.
+        self.peer = "192.168.1.21"
+        self.assertTrue(self.lan_get().startswith(b"HTTP/1.0 200 "))
+        self.assertEqual(200, self.request("GET", "/giris").status)
+
+    def test_network_clients_cannot_take_the_slots_reserved_for_this_computer(self) -> None:
+        self.make(
+            request_timeout=60.0,
+            read_timeout=60.0,
+            max_connections=6,
+            max_network_connections=4,
+            max_connections_per_client=2,
+        )
+        held = 0
+        for index in range(2):
+            self.peer = f"192.168.1.{30 + index}"
+            for _ in range(2):
+                self.hold(self.lan_port)
+                held += 1
+                # Karşı adres kabul anında çözülür: adres değişmeden önce kabulü bekle.
+                self.wait_for(lambda: self.server.active_connections == held)
+        self.assertEqual(4, self.server._connection_count(remote_panel.LISTENER_NETWORK))
+        self.peer = "192.168.1.40"
+        self.assertEqual(503, parse_raw(self.lan_get()).status)
+        self.assertEqual("ag_toplami", self.log_records("panel_baglanti_reddi")[-1]["ayrinti"])
+        # Zil bilgisayarının kendi tarayıcısına yer kalmıştır.
+        self.assertEqual(200, self.request("GET", "/giris").status)
+        self.assertEqual(200, self.request("GET", "/panel.css").status)
+
+    def test_loopback_is_bound_only_by_the_total_limit(self) -> None:
+        self.make(request_timeout=60.0, read_timeout=60.0)
+        count = remote_panel.MAX_CONNECTIONS_PER_CLIENT + 3
+        for _ in range(count):
+            self.hold(self.port)
+        self.wait_for(lambda: self.server.active_connections == count)
+        self.assertEqual(200, self.request("GET", "/giris").status)
+        self.assertEqual([], self.log_records("panel_baglanti_reddi"))
+
+
+class AddressLossTests(NetworkMixin, unittest.TestCase):
+    """K3: seçili adres bu bilgisayarda yoksa ağ dinleyicisi açılmaz; yerel sürer."""
+
+    def make(self, **options: object) -> PanelServer:
+        self.repository = NetworkRepository()
+        defaults = self.network_options()
+        self.log_handler = _ListHandler()
+        logger = logging.Logger(f"okul-zili-panel-test-{id(self)}")
+        logger.addHandler(self.log_handler)
+        self.server = PanelServer(
+            FakeService(), self.repository, logger, port=0, **{**defaults, **options}  # type: ignore[arg-type]
+        )
+        self.addCleanup(self.server.stop)
+        return self.server
+
+    def test_bind_failure_keeps_the_local_listener_and_retries(self) -> None:
+        server = self.make()
+        self.present = None  # adres listesi okunamıyor: bağlanma denenir
+        self.bind_error = OSError(errno.EADDRNOTAVAIL, "adres yok")
+        self.assertTrue(server.start(), server.last_error)
+        self.assertIsNone(server.last_error)
+        state = server.network_state
+        self.assertEqual(remote_panel.NETWORK_ADDRESS_MISSING, state.code)
+        self.assertTrue(state.failed)
+        self.assertEqual(LAN, state.address)
+        self.assertIsNone(state.url)
+        self.assertIn(LAN, state.detail)
+        self.assertIn("yeniden denenir", state.detail)
+        self.assertIsNone(server.network_url)
+        self.assertEqual((server.url,), server.urls)
+        self.assertNotIn("0.0.0.0", [host for host, _ in self.bind_requests])
+        # Yerel panel çalışmaya devam eder.
+        self.assertTrue(server.is_running)
+        self.assertEqual(200, self.request("GET", "/giris").status)
+        # Bildirim bir kez üretilir; sonraki başarısız denemeler yinelemez.
+        failure = server.take_network_failure()
+        self.assertIn(LAN, failure or "")
+        self.wait_for(lambda: len(self.bind_requests) >= 3, "yeniden deneme olmadı")
+        self.assertIsNone(server.take_network_failure())
+        records = self.log_records("panel_baslatilamadi")
+        self.assertEqual(1, len(records))
+        self.assertEqual(("soket", "ag", "adres_yok"), (records[0]["neden"], records[0]["dinleyici"], records[0]["ayrinti"]))
+        # Adres geri gelince kendiliğinden açılır.
+        self.bind_error = None
+        self.wait_for(lambda: server.network_state.listening, "ağ dinleyicisi geri gelmedi")
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+        self.assertIsNone(server.take_network_failure())
+
+    def test_windows_error_code_is_recognised_as_missing_address(self) -> None:
+        missing = OSError("adres yok")
+        missing.winerror = 10049  # type: ignore[attr-defined]
+        self.assertTrue(remote_panel._is_address_missing(missing))
+        self.assertTrue(remote_panel._is_address_missing(OSError(errno.EADDRNOTAVAIL, "x")))
+        self.assertFalse(remote_panel._is_address_missing(OSError(errno.EADDRINUSE, "x")))
+        self.assertTrue(remote_panel._is_port_busy(OSError(errno.EADDRINUSE, "x")))
+
+    def test_known_missing_address_is_not_even_bound(self) -> None:
+        server = self.make()
+        self.present = ["192.168.1.99"]
+        self.assertTrue(server.start())
+        self.assertEqual(remote_panel.NETWORK_ADDRESS_MISSING, server.network_state.code)
+        self.assertEqual([], self.bind_requests)
+        self.assertIsNotNone(server.take_network_failure())
+        self.assertEqual(200, self.request("GET", "/giris").status)
+        self.present = [LAN]
+        self.wait_for(lambda: server.network_state.listening)
+        self.assertEqual([(LAN, self.port)], self.bind_requests)
+
+    def test_port_in_use_on_the_network_address_is_reported(self) -> None:
+        server = self.make()
+        self.bind_error = OSError(errno.EADDRINUSE, "dolu")
+        self.assertTrue(server.start())
+        state = server.network_state
+        self.assertEqual(remote_panel.NETWORK_PORT_BUSY, state.code)
+        self.assertIn("kullanımda", state.detail)
+        self.assertEqual("kapi_kullanimda", self.log_records("panel_baslatilamadi")[0]["neden"])
+        self.assertEqual(200, self.request("GET", "/giris").status)
+
+    def test_address_disappearing_closes_only_the_network_listener(self) -> None:
+        server = self.make()
+        self.assertTrue(server.start())
+        self.assertTrue(server.network_state.listening)
+        lan_port = self.lan_port
+        session = server.sessions.create(HOST)
+        self.present = ["192.168.1.99"]
+        self.wait_for(lambda: server.network_state.code == remote_panel.NETWORK_ADDRESS_MISSING)
+        self.assert_port_closed(lan_port)
+        self.assertIn(LAN, server.take_network_failure() or "")
+        self.assertIsNone(server.take_network_failure())
+        # Yerel dinleyici ve yerel oturum etkilenmez.
+        self.assertEqual(200, self.request("GET", "/", cookie=f"oz_panel={session.session_id}").status)
+        self.present = [LAN]
+        self.assertTrue(server.retry_network().listening)
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+
+    def test_single_card_computer_losing_its_only_address_is_detected(self) -> None:
+        # Tek ağ kartlı bilgisayarda kablo çekilir: tablo OKUNUR ama yalnız geri
+        # döngü kalır (okul ağı adresi yok). Bu "bilinmiyor" değil, "adres yok"tur.
+        server = self.make()
+        self.assertTrue(server.start())
+        self.assertTrue(server.network_state.listening)
+        lan_port = self.lan_port
+        self.present = ()
+        self.wait_for(lambda: server.network_state.code == remote_panel.NETWORK_ADDRESS_MISSING)
+        self.assert_port_closed(lan_port)
+        failure = server.take_network_failure()
+        self.assertIn(LAN, failure or "")
+        self.assertIsNone(server.take_network_failure())  # tek seferlik bildirim
+        self.assertIsNone(server.network_url)
+        self.assertEqual(200, self.request("GET", "/giris").status)  # yerel sürer
+        # Kablo takılınca kendiliğinden yeniden açılır.
+        self.present = [LAN]
+        self.wait_for(lambda: server.network_state.listening)
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+
+    def test_real_parser_reports_only_loopback_as_no_lan_address(self) -> None:
+        import struct
+
+        def row(address: str, kind: int = 1) -> bytes:
+            return struct.pack(
+                "<4sI4sIIHH", bytes(int(part) for part in address.split(".")), 1,
+                bytes((255, 255, 255, 0)), 1, 65535, 0, kind,
+            )
+
+        only_loopback = struct.pack("<I", 1) + row("127.0.0.1")
+        disconnected = struct.pack("<I", 2) + row("127.0.0.1") + row(LAN, kind=0x0008)
+        with mock.patch.object(remote_access.sys, "platform", "win32"):
+            for table in (only_loopback, disconnected):
+                with mock.patch.object(remote_access, "_windows_address_table", return_value=table):
+                    self.assertEqual((), remote_access.read_local_ipv4_addresses())
+            with mock.patch.object(remote_access, "_windows_address_table", return_value=b""):
+                self.assertIsNone(remote_access.read_local_ipv4_addresses())
+                self.assertEqual((), remote_access.local_ipv4_interfaces())
+            with mock.patch.object(remote_access, "_windows_address_table", side_effect=OSError("x")):
+                self.assertIsNone(remote_access.read_local_ipv4_addresses())
+        with mock.patch.object(remote_access.sys, "platform", "linux"):
+            with mock.patch.object(remote_access, "_linux_address_pairs", return_value=[("127.0.0.1", 8)]):
+                self.assertEqual((), remote_access.read_local_ipv4_addresses())
+            with mock.patch.object(remote_access, "_linux_address_pairs", return_value=[]):
+                self.assertIsNone(remote_access.read_local_ipv4_addresses())
+            with mock.patch.object(
+                remote_access, "_linux_address_pairs", return_value=[("127.0.0.1", 8), (LAN, 24)]
+            ):
+                self.assertEqual((LAN,), remote_access.read_local_ipv4_addresses())
+        # Sunucunun varsayılan adres okuyucusu "okunamadı"yı ayırt eden işlevdir.
+        self.assertIs(
+            remote_access.read_local_ipv4_addresses,
+            PanelServer(FakeService(), NetworkRepository(), logging.Logger("x"), port=0)._address_lister,
+        )
+
+    def test_firewall_gate_keeps_the_network_listener_closed_until_the_rule_exists(self) -> None:
+        # K7: kural yokken ağ adresinde HİÇ dinlenmez (Windows'un kendi izin
+        # penceresi ve onun yazacağı geniş/engelleyen kurallar oluşmasın).
+        answers: list[str | None] = ["Kural yok; önce kuralı kurun."]
+        asked: list[int] = []
+
+        def gate(port: int) -> str | None:
+            asked.append(port)
+            return answers[0]
+
+        server = self.make(network_gate=gate)
+        self.assertTrue(server.start())
+        state = server.network_state
+        self.assertEqual(remote_panel.NETWORK_FIREWALL, state.code)
+        self.assertEqual("Kural yok; önce kuralı kurun.", state.detail)
+        self.assertEqual(LAN, state.address)
+        self.assertIsNone(server.network_url)
+        self.assertEqual([], self.bind_requests)  # bağlanma denenmedi
+        self.assertEqual([self.port], sorted(set(asked)))
+        self.assertIsNone(server.take_network_failure())  # beklenen ara adım: kritik bildirim yok
+        self.assertEqual(200, self.request("GET", "/giris").status)
+        record = self.log_records("panel_baslatilamadi")[0]
+        self.assertEqual(("guvenlik_duvari", "ag"), (record["neden"], record["dinleyici"]))
+        # Kural kuruldu: ağ dinleyicisi açılır.
+        answers[0] = None
+        self.assertTrue(server.retry_network().listening)
+        lan_port = self.lan_port
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+        # Kural kaldırıldı / bozuldu: dinleyici kapanır.
+        answers[0] = "Kural bu ayara uymuyor."
+        self.assertEqual(remote_panel.NETWORK_FIREWALL, server.retry_network().code)
+        self.assert_port_closed(lan_port)
+        # Günlüğe yalnız durum DEĞİŞİNCE yazılır (ilk engel + yeniden engel).
+        self.assertEqual(2, len(self.log_records("panel_baslatilamadi")))
+        # Kapı işlevi hata verirse engel sayılmaz (özellik kanıtsız kapatılmaz).
+        server.set_network_gate(lambda port: (_ for _ in ()).throw(RuntimeError("x")))
+        self.assertTrue(server.retry_network().listening)
+
+    def test_unreadable_address_list_does_not_close_a_working_listener(self) -> None:
+        server = self.make()
+        self.assertTrue(server.start())
+        for unknown in (None, RuntimeError("okunamadı")):
+            self.present = unknown
+            requests = len(self.bind_requests)
+            threading.Event().wait(0.6)  # bakım döngüsü birkaç tur dönsün
+            self.assertTrue(server.network_state.listening)
+            self.assertEqual(requests, len(self.bind_requests))
+        self.assertIsNone(server.take_network_failure())
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+
+
+class _NoFirewall:
+    """Kuralı uygulamanın yazmadığı platform (Windows dışı) gibi davranır."""
+
+    def is_supported(self) -> bool:
+        return False
+
+
+class _GateFirewall:
+    """Windows gibi davranan sahte güvenlik duvarı: hiçbir komut çalıştırmaz."""
+
+    def __init__(self) -> None:
+        from okul_zili import firewall
+
+        self.firewall = firewall
+        self.status = firewall.RuleStatus(firewall.RuleState.ABSENT, firewall.MESSAGE_RULE_MISSING)
+        self.queries = 0
+
+    def is_supported(self) -> bool:
+        return True
+
+    def needs_elevation(self) -> bool:
+        return True
+
+    def query_rule(self) -> object:
+        self.queries += 1
+        return self.status
+
+    def elevated_install_command(self, port: int) -> object:
+        return self.firewall.ElevatedCommand("OkulZili.exe", (self.firewall.INSTALL_FLAG, str(port)))
+
+    def run_elevated(self, command: object) -> object:
+        return self.firewall.FirewallResult(True, self.firewall.MESSAGE_ELEVATION_STARTED)
+
+
+class ControllerFirewallGateTests(NetworkMixin, unittest.TestCase):
+    """K7: denetleyici + gerçek sunucu — ağ dinleyicisi kural kurulmadan açılmaz."""
+
+    def setUp(self) -> None:
+        from okul_zili.panel_control import PanelController
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        patcher = mock.patch.object(remote_access, "PASSWORD_ITERATIONS", 1000)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.log_handler = _ListHandler()
+        logger = logging.Logger(f"okul-zili-panel-test-{id(self)}")
+        logger.addHandler(self.log_handler)
+        self.notices: list[object] = []
+        self.options = self.network_options()
+        self.backend = _GateFirewall()
+        self.changes = 0
+        self.controller = PanelController(
+            FakeService(),
+            Path(directory.name),
+            logger,
+            notify=self.notices.append,
+            server_factory=self.factory,
+            firewall_backend=self.backend,
+        )
+        self.controller.on_firewall_change = self._changed
+        self.addCleanup(self.controller.stop)
+
+    def _changed(self) -> None:
+        self.changes += 1
+
+    def factory(self, service: object, repository: object, logger: object, port: int) -> PanelServer:
+        self.server = PanelServer(service, repository, logger, port=0, **self.options)  # type: ignore[arg-type]
+        return self.server
+
+    def rule(self, port: int, **fields: object) -> object:
+        firewall = self.backend.firewall
+        values = dict(port=port, local_subnet_only=True, public_profile=False, rule_count=1)
+        values.update(fields)
+        return firewall.RuleStatus(firewall.RuleState.PRESENT, f"Güvenlik duvarı kuralı var (kapı {port}).", **values)
+
+    def open_to_network(self):
+        self.controller.set_password(PASSWORD)
+        self.controller.set_enabled(True)
+        return self.controller.configure_network(
+            SCOPE_NETWORK, bind_address=LAN, consent_version=RISK_TEXT_VERSION
+        )
+
+    def test_listener_waits_for_the_rule_and_opens_when_it_appears(self) -> None:
+        from okul_zili import panel_control
+
+        self.open_to_network()
+        # İlk sorgu arka planda yapılır; sonuç "kural yok".
+        self.wait_for(lambda: self.controller.state().network_detail == panel_control.FIREWALL_GATE_MISSING)
+        state = self.controller.state()
+        self.assertEqual(("duvar_kurali", "uyarı", True), (state.network_code, state.level, state.running))
+        self.assertFalse(state.network_open)
+        self.assertIsNone(state.network_url)
+        self.assertEqual([], self.bind_requests)  # ağ adresinde hiç dinlenmedi
+        self.assertEqual("Yerel panel AÇIK · kapı", (panel_control.badge_text(state) or "")[3:26])
+        view = self.controller.firewall_view(cached_only=True)
+        self.assertEqual("kural_yok", view.code)
+        self.assertIn("kural kurulana kadar ağ paneli açılmaz", view.text)
+        self.assertNotIn("Panel okul ağına açık ama", view.text)
+        self.assertTrue(self.controller.firewall_install().ok)
+        # Yükseltilmiş süreç kuralı yazdı; durum yenilenince ağ paneli kendiliğinden açılır.
+        self.backend.status = self.rule(self.controller.state().port)
+        self.assertEqual("uygun", self.controller.firewall_view(refresh=True).code)
+        state = self.controller.state()
+        self.assertEqual("dinliyor", state.network_code)
+        self.assertTrue(state.network_open)
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+        self.assertGreaterEqual(self.changes, 1)
+        # Kural dışarıdan silinirse (ya da devre dışı bırakılırsa) ağ dinleyicisi kapanır.
+        lan_port = self.lan_port
+        self.backend.status = self.rule(self.controller.state().port, usable=False)
+        self.assertEqual("kural_farkli", self.controller.firewall_view(refresh=True).code)
+        self.assertEqual("duvar_kurali", self.controller.state().network_code)
+        self.assert_port_closed(lan_port)
+        self.assertEqual(panel_control.FIREWALL_GATE_MISMATCH, self.controller.state().network_detail)
+
+    def test_port_change_keeps_the_network_closed_until_the_rule_is_updated(self) -> None:
+        from okul_zili import panel_control
+
+        self.open_to_network()
+        old_port = self.controller.state().port
+        self.backend.status = self.rule(old_port)
+        self.controller.firewall_view(refresh=True)
+        self.assertTrue(self.controller.state().network_open)
+        # Kapı değişti: kural eski kapıda kaldı; panel yeni kapıda ağa AÇILMAZ.
+        new_port = old_port + 1
+        state = self.controller.set_port(new_port)
+        self.assertTrue(state.running)
+        self.assertEqual("duvar_kurali", state.network_code)
+        self.assertEqual(panel_control.FIREWALL_GATE_MISMATCH, state.network_detail)
+        view = self.controller.firewall_view(cached_only=True)
+        self.assertEqual(("kural_farkli", True), (view.code, view.can_install))
+        self.assertIn(f"kural: {old_port}, panel: {new_port}", view.text)
+        # "Kuralı güncelle" izin verildikten sonra ağ paneli yeni kapıda açılır.
+        self.assertTrue(self.controller.firewall_install().ok)
+        self.backend.status = self.rule(new_port)
+        self.assertEqual("uygun", self.controller.firewall_view(refresh=True).code)
+        self.assertTrue(self.controller.state().network_open)
+
+    def test_gate_rechecks_a_stale_rule_in_the_background(self) -> None:
+        from okul_zili import panel_control
+
+        self.open_to_network()
+        self.backend.status = self.rule(self.controller.state().port)
+        self.controller.firewall_view(refresh=True)
+        self.assertTrue(self.controller.state().network_open)
+        lan_port = self.lan_port
+        # Kural dışarıdan silindi; önbellek tazeyken kapı yeniden sormaz.
+        self.backend.status = self.backend.firewall.RuleStatus(
+            self.backend.firewall.RuleState.ABSENT, self.backend.firewall.MESSAGE_RULE_MISSING
+        )
+        queries = self.backend.queries
+        threading.Event().wait(0.5)
+        self.assertEqual(queries, self.backend.queries)
+        self.assertTrue(self.controller.state().network_open)
+        # Önbellek eskiyince bakım döngüsü arka planda yeniden okur ve dinleyiciyi kapatır.
+        with mock.patch.object(panel_control, "FIREWALL_GATE_REFRESH_SECONDS", 0.0):
+            self.wait_for(lambda: self.controller.state().network_code == "duvar_kurali")
+        self.assert_port_closed(lan_port)
+        self.assertEqual(panel_control.FIREWALL_GATE_MISSING, self.controller.state().network_detail)
+
+    def test_gate_never_runs_the_query_on_the_calling_thread(self) -> None:
+        import time as _time
+
+        calls: list[str] = []
+        original = self.backend.query_rule
+
+        def slow() -> object:
+            calls.append(threading.current_thread().name)
+            _time.sleep(0.3)
+            return original()
+
+        self.backend.query_rule = slow  # type: ignore[method-assign]
+        started = _time.monotonic()
+        self.open_to_network()
+        view = self.controller.firewall_view(cached_only=True)
+        elapsed = _time.monotonic() - started
+        self.assertLess(elapsed, 0.25, "ayar kaydı ve önbellek görünümü alt süreci beklememeli")
+        self.assertEqual("denetleniyor", view.code)
+        self.wait_for(lambda: self.controller.firewall_view(cached_only=True).code == "kural_yok")
+        self.assertTrue(calls)
+        self.assertNotIn(threading.current_thread().name, calls)
+        # Sonuç gelince uygulamaya haber verilir (rozet ve sistem kontrolü yenilenir).
+        self.wait_for(lambda: self.changes >= 1)
+
+    def test_startup_without_a_rule_warns_once_and_stays_local(self) -> None:
+        from okul_zili import panel_control
+
+        self.open_to_network()
+        self.wait_for(lambda: self.controller.state().network_detail == panel_control.FIREWALL_GATE_MISSING)
+        self.controller.stop()
+        self.notices.clear()
+        # Yeniden açılış (yeni süreç gibi): kural hâlâ yok.
+        with self.controller._fw_lock:
+            self.controller._fw_status = None
+            self.controller._fw_checked_at = None
+            self.controller._fw_seen = False
+        state = self.controller.start_if_enabled()
+        self.assertTrue(state.running)
+        self.wait_for(lambda: len(self.notices) >= 1)
+        self.assertEqual(1, len(self.notices))
+        notice = self.notices[0]
+        self.assertEqual("uyarı", notice.level)  # type: ignore[attr-defined]
+        self.assertIn("“Kuralı kur”", notice.message)  # type: ignore[attr-defined]
+        self.assertEqual([], self.bind_requests)
+
+
+class _ProfileFirewall(_GateFirewall):
+    """Ağ profilini de bildiren sahte arka uç (hiçbir komut çalıştırmaz)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.category = self.firewall.NetworkCategory.PUBLIC
+        self.profile_queries: list[str] = []
+        self.release = threading.Event()
+        self.release.set()
+
+    def query_network_category(self, address: str) -> object:
+        self.profile_queries.append(address)
+        self.release.wait(5.0)
+        return self.category
+
+
+class ControllerNetworkProfileGateTests(ControllerFirewallGateTests):
+    """K7 "Ortak profil asla": kural uygun olsa da Ortak ağda ağ dinleyicisi açılmaz."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.backend = _ProfileFirewall()
+        self.controller._firewall = self.backend
+
+    def ready_rule(self) -> None:
+        self.backend.status = self.rule(self.controller.state().port)
+
+    def test_public_profile_keeps_the_listener_closed_until_it_becomes_private(self) -> None:
+        from okul_zili import panel_control
+
+        self.ready_rule()
+        self.open_to_network()
+        self.wait_for(lambda: self.controller.state().network_detail == panel_control.FIREWALL_PROFILE_PUBLIC)
+        state = self.controller.state()
+        self.assertEqual(("duvar_kurali", False), (state.network_code, state.network_open))
+        self.assertEqual([], self.bind_requests)  # ağ adresinde hiç dinlenmedi
+        self.assertEqual([LAN], self.backend.profile_queries[:1])
+        view = self.controller.firewall_view(cached_only=True)
+        self.assertEqual(("uygun", "uyarı"), (view.code, view.level))
+        self.assertIn(panel_control.FIREWALL_PROFILE_PUBLIC, view.text)
+        self.wait_for(lambda: any(panel_control.FIREWALL_PROFILE_PUBLIC in getattr(item, "message", "") for item in self.notices))
+        # Yönetici profili "Özel" yaptı; yenilemede ağ paneli kendiliğinden açılır.
+        self.backend.category = self.backend.firewall.NetworkCategory.PRIVATE
+        with mock.patch.object(panel_control, "NETWORK_PROFILE_REFRESH_SECONDS", 0.0):
+            self.wait_for(lambda: self.controller.state().network_open)
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+        view = self.controller.firewall_view(cached_only=True)
+        self.assertEqual("iyi", view.level)
+        self.assertNotIn(panel_control.FIREWALL_PROFILE_PUBLIC, view.text)
+
+    def test_listener_waits_for_the_profile_answer(self) -> None:
+        from okul_zili import panel_control
+
+        self.backend.release.clear()
+        self.addCleanup(self.backend.release.set)
+        self.backend.category = self.backend.firewall.NetworkCategory.DOMAIN
+        self.ready_rule()
+        self.open_to_network()
+        self.controller.firewall_view(refresh=True)
+        self.wait_for(lambda: self.controller.state().network_detail == panel_control.FIREWALL_PROFILE_CHECKING)
+        self.assertEqual([], self.bind_requests)
+        self.backend.release.set()
+        self.wait_for(lambda: self.controller.state().network_open)
+
+    def test_unknown_profile_does_not_block_but_warns(self) -> None:
+        from okul_zili import panel_control
+
+        self.backend.category = self.backend.firewall.NetworkCategory.UNKNOWN
+        self.ready_rule()
+        self.open_to_network()
+        self.controller.firewall_view(refresh=True)
+        self.wait_for(lambda: self.controller.state().network_open)
+        view = self.controller.firewall_view(cached_only=True)
+        self.assertEqual("uyarı", view.level)
+        self.assertIn(panel_control.FIREWALL_PROFILE_UNKNOWN, view.text)
+
+    def test_profile_is_not_queried_while_the_panel_stays_local(self) -> None:
+        self.controller.set_password(PASSWORD)
+        self.controller.set_enabled(True)
+        self.controller.firewall_view(cached_only=True)
+        threading.Event().wait(0.3)
+        self.assertEqual([], self.backend.profile_queries)
+
+    # Üst sınıfın kural sınamaları bu sınıfta yinelenmez.
+    test_listener_waits_for_the_rule_and_opens_when_it_appears = None  # type: ignore[assignment]
+    test_port_change_keeps_the_network_closed_until_the_rule_is_updated = None  # type: ignore[assignment]
+    test_gate_rechecks_a_stale_rule_in_the_background = None  # type: ignore[assignment]
+    test_gate_never_runs_the_query_on_the_calling_thread = None  # type: ignore[assignment]
+    test_startup_without_a_rule_warns_once_and_stays_local = None  # type: ignore[assignment]
+
+
+class ControllerNetworkTests(NetworkMixin, unittest.TestCase):
+    """``PanelController`` + gerçek ``PanelServer``: ağ ayarı uçtan uca (geri döngüde)."""
+
+    def setUp(self) -> None:
+        from okul_zili.panel_control import PanelController
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.data_dir = Path(directory.name)
+        patcher = mock.patch.object(remote_access, "PASSWORD_ITERATIONS", 1000)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.log_handler = _ListHandler()
+        self.logger = logging.Logger(f"okul-zili-panel-test-{id(self)}")
+        self.logger.addHandler(self.log_handler)
+        self.notices: list[object] = []
+        self.options = self.network_options()
+        self.controller = PanelController(
+            FakeService(),
+            self.data_dir,
+            self.logger,
+            notify=self.notices.append,
+            server_factory=self.factory,
+            # Bu sınıf ağ davranışını sınar; güvenlik duvarı kapısı ayrı sınanır.
+            firewall_backend=_NoFirewall(),
+        )
+        self.addCleanup(self.controller.stop)
+
+    def factory(self, service: object, repository: object, logger: object, port: int) -> PanelServer:
+        self.server = PanelServer(service, repository, logger, port=0, **self.options)  # type: ignore[arg-type]
+        return self.server
+
+    def open_to_network(self, scope: str = SCOPE_NETWORK, allowlist: object = None):
+        self.controller.set_password(PASSWORD)
+        self.controller.set_enabled(True)
+        return self.controller.configure_network(
+            scope, allowlist=allowlist, bind_address=LAN, consent_version=RISK_TEXT_VERSION
+        )
+
+    def test_default_state_is_local_only(self) -> None:
+        self.controller.set_password(PASSWORD)
+        state = self.controller.set_enabled(True)
+        self.assertTrue(state.running)
+        self.assertEqual("iyi", state.level)
+        self.assertEqual((SCOPE_LOCAL, SCOPE_LOCAL), (state.scope, state.effective_scope))
+        self.assertEqual("kapali", state.network_code)
+        self.assertFalse(state.network_open)
+        self.assertIsNone(state.network_url)
+        self.assertEqual((state.url,), state.urls)
+        self.assertIn("yalnız bu bilgisayardan erişilir", state.detail)
+        self.assertFalse(state.consent_current)
+        self.assertEqual([], self.bind_requests)
+
+    def test_scope_needs_consent_then_opens_the_network_listener(self) -> None:
+        self.controller.set_password(PASSWORD)
+        self.controller.set_enabled(True)
+        with self.assertRaises(ValueError):
+            self.controller.set_scope(SCOPE_NETWORK)
+        state = self.controller.record_consent(RISK_TEXT_VERSION)
+        self.assertTrue(state.consent_current)
+        self.assertTrue(state.consent_at)
+        with self.assertRaises(ValueError):
+            self.controller.set_scope(SCOPE_NETWORK)
+        with self.assertRaises(ValueError):
+            self.controller.set_bind_address("0.0.0.0")
+        self.controller.set_bind_address(LAN)
+        self.assertEqual("kapali", self.controller.state().network_code)
+        state = self.controller.set_scope(SCOPE_NETWORK)
+        self.assertEqual("dinliyor", state.network_code)
+        self.assertTrue(state.network_open)
+        self.assertEqual("iyi", state.level)
+        self.assertEqual((SCOPE_NETWORK, SCOPE_NETWORK), (state.scope, state.effective_scope))
+        self.assertEqual(f"http://{LAN}:{self.lan_port}", state.network_url)
+        self.assertEqual((state.network_url, state.url), state.urls)
+        self.assertEqual(LAN, state.bind_address)
+        self.assertIn("Ağ paneli AÇIK", state.detail)
+        self.assertIn(state.network_url or "", state.detail)
+        self.assertIn("şifresizdir", state.detail)
+        self.assertEqual(200, self.lan_request("GET", "/giris").status)
+        # Onay (sürüm + zaman) günlüğe yazıldı; parola yazılmadı.
+        # Onay AYRI olay adıyla yazılır: denetim izinde sıradan ayardan ayırt edilir.
+        consent = self.log_records("panel_risk_onayi")
+        self.assertEqual([RISK_TEXT_VERSION], [item["surum"] for item in consent])
+        self.assertEqual(state.consent_at, consent[0]["onay_zamani"])
+        self.assertEqual(SCOPE_LOCAL, consent[0]["kapsam"])  # onay, kapsam seçilmeden önce verildi
+        scope_records = [item for item in self.log_records("panel_ayari") if "kapsam" in item]
+        self.assertEqual(SCOPE_NETWORK, scope_records[-1]["kapsam"])
+        self.assertEqual(LAN, scope_records[-1]["adres"])
+        self.assertNotIn("ag_adresi", scope_records[-1])
+        self.assertEqual(SCOPE_NETWORK, scope_records[-1]["etkin_kapsam"])
+        self.assertNotIn(PASSWORD, self.log_text())
+
+    def test_list_scope_allowlist_changes_and_return_to_local(self) -> None:
+        state = self.open_to_network(SCOPE_LIST, "192.168.1.20, 192.168.5.0/24")
+        self.assertEqual(("192.168.1.20", "192.168.5.0/24"), state.allowlist)
+        self.assertIn("izin listesindeki adreslerden", state.detail)
+        kept = self.server.sessions.create("192.168.1.20")
+        dropped = self.server.sessions.create("192.168.5.9")
+        self.assertEqual(2, self.controller.state().session_count)
+        with self.assertRaises(ValueError):
+            self.controller.set_allowlist("")
+        with self.assertRaises(ValueError):
+            self.controller.set_allowlist("192.168.1.20 8.8.8.8")
+        state = self.controller.set_allowlist("192.168.1.20")
+        self.assertEqual(1, state.session_count)
+        self.assertIsNone(self.server.sessions.get(dropped.session_id, "192.168.5.9"))
+        self.assertIsNotNone(self.server.sessions.get(kept.session_id, "192.168.1.20"))
+        lan_port = self.lan_port
+        state = self.controller.set_scope(SCOPE_LOCAL)
+        self.assertEqual("kapali", state.network_code)
+        self.assertEqual(0, state.session_count)
+        self.assertTrue(state.running)
+        self.assertIn("yalnız bu bilgisayardan erişilir", state.detail)
+        self.assert_port_closed(lan_port)
+        self.assertEqual(200, self.request("GET", "/giris").status)
+
+    def test_close_all_sessions_keeps_the_panel_open(self) -> None:
+        self.assertEqual(0, self.controller.close_all_sessions())  # panel çalışmıyor
+        self.open_to_network()
+        self.server.sessions.create("192.168.1.20")
+        self.server.sessions.create(HOST)
+        generation = self.server.sessions.generation
+        self.assertEqual(2, self.controller.close_all_sessions())
+        self.assertEqual(0, self.controller.state().session_count)
+        self.assertEqual(generation + 1, self.server.sessions.generation)
+        self.assertTrue(self.controller.state().network_open)
+        self.assertEqual(2, self.log_records("panel_ayari")[-1]["kapatilan_oturum"])
+
+    def test_missing_address_at_startup_is_a_critical_notice_and_local_keeps_running(self) -> None:
+        self.open_to_network()
+        self.controller.stop()
+        self.notices.clear()
+        self.present = ["192.168.1.99"]
+        state = self.controller.start_if_enabled()
+        self.assertTrue(state.running)
+        self.assertEqual("kritik", state.level)
+        self.assertEqual("adres_yok", state.network_code)
+        self.assertFalse(state.network_open)
+        self.assertIsNone(state.network_url)
+        self.assertIn("Ağ paneli açılamadı", state.detail)
+        self.assertIn(LAN, state.detail)
+        self.assertIn("Yerel panel AÇIK", state.detail)
+        self.assertEqual(["kritik"], [notice.level for notice in self.notices])  # type: ignore[attr-defined]
+        self.assertIsNone(self.controller.take_network_failure())  # açılış iletisi bildirdi
+        self.assertEqual(200, self.request("GET", "/giris").status)
+        self.present = [LAN]
+        self.assertTrue(self.controller.retry_network().network_open)
+
+    def test_address_lost_while_running_raises_a_one_shot_failure(self) -> None:
+        self.open_to_network()
+        self.assertIsNone(self.controller.take_network_failure())
+        self.present = ["192.168.1.99"]
+        self.wait_for(lambda: self.controller.state().network_code == "adres_yok")
+        message = self.controller.take_network_failure()
+        self.assertIn("Ağ paneli açılamadı", message or "")
+        self.assertIn(LAN, message or "")
+        self.assertIsNone(self.controller.take_network_failure())
+        self.assertTrue(self.controller.state().running)
+
+    def test_risk_text_version_bump_drops_the_running_panel_to_local(self) -> None:
+        self.open_to_network()
+        lan_port = self.lan_port
+        with mock.patch.object(remote_access, "RISK_TEXT_VERSION", RISK_TEXT_VERSION + 1):
+            self.wait_for(lambda: self.server.network_state.code == remote_panel.NETWORK_OFF)
+            state = self.controller.state()
+            self.assertTrue(state.running)
+            self.assertEqual("uyarı", state.level)
+            self.assertEqual("etkin_degil", state.network_code)
+            self.assertEqual((SCOPE_NETWORK, SCOPE_LOCAL), (state.scope, state.effective_scope))
+            self.assertFalse(state.consent_current)
+            self.assertIn("yeniden okuyup onaylamanız", state.detail)
+            self.assert_port_closed(lan_port)
+            self.assertEqual(200, self.request("GET", "/giris").status)
+            state = self.controller.record_consent(RISK_TEXT_VERSION + 1)
+            self.assertTrue(state.network_open)
+
+    def test_remote_login_notice_and_last_remote_fields(self) -> None:
+        from okul_zili.panel_control import remote_login_message
+
+        self.open_to_network()
+        self.assertIsNone(self.controller.take_remote_login())
+        self.lan_login()
+        event = self.controller.take_remote_login()
+        self.assertEqual("192.168.1.20", event.client)
+        self.assertIsNone(self.controller.take_remote_login())
+        message = remote_login_message(event)
+        self.assertIn("192.168.1.20", message)
+        self.assertRegex(message, r"saat \d\d:\d\d")
+        state = self.controller.state()
+        self.assertEqual("192.168.1.20", state.last_remote_login.client)
+        self.assertEqual(1, state.session_count)
+        self.assertIn("bilinmeyen adres", remote_login_message(None))
+
+    def test_password_change_forgets_recognised_addresses(self) -> None:
+        self.open_to_network()
+        self.lan_login()
+        self.assertTrue(self.server.throttle.is_recognized("192.168.1.20"))
+        self.controller.set_password("baska-parola-7-kirmizi")
+        self.assertFalse(self.server.throttle.is_recognized("192.168.1.20"))
+        self.assertEqual(0, self.controller.state().session_count)
+
+    def test_phase_ten_settings_file_stays_local(self) -> None:
+        # K11: şema 1 dosyası kayıpsız okunur; panel yalnız bu bilgisayarda açılır.
+        self.controller.set_password(PASSWORD)
+        self.controller.set_enabled(True)
+        self.controller.stop()
+        path = self.data_dir / remote_access.FILE_NAME
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("scope", "allowlist", "bind_address", "risk_consent"):
+            del raw[key]
+        raw["schema_version"] = 1
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        self.controller.repository.load()
+        state = self.controller.start_if_enabled()
+        self.assertTrue(state.running)
+        self.assertEqual("iyi", state.level)
+        self.assertEqual("kapali", state.network_code)
+        self.assertEqual(SCOPE_LOCAL, state.effective_scope)
+        self.assertEqual([], self.bind_requests)
+        self.assertEqual("/", self.post("/giris", {"parola": PASSWORD}).header("location"))
+
+    def test_local_interfaces_helper_lists_only_lan_addresses(self) -> None:
+        for item in self.controller.local_interfaces():
+            self.assertTrue(remote_access.is_lan_client(item.address))
+
+
 class ProtocolTests(PanelTestCase):
     def test_other_methods_are_405(self) -> None:
         cookie, _ = self.open_session()
@@ -1123,10 +2623,61 @@ class PanelPageTests(PanelTestCase):
         self.assertEqual("Deneme Anadolu Lisesi", payload["school_name"])
         self.assertEqual({"label": "3. ders giriş", "time": "2026-11-30T10:12:05"}, payload["next_event"])
         self.assertEqual(
-            {"saat", "sonraki", "calan", "rozetler", "erteleme", "bildirimler"},
+            {"saat", "sonraki", "calan", "rozetler", "erteleme", "bildirimler", "zil", "sustur"},
             set(payload["gorunum"]),
         )
+        self.assertEqual({"kaldirilabilir": True, "neden": ""}, payload["gorunum"]["sustur"])
         self.assertEqual([{"tur": "tamam", "metin": "Ziller etkin"}], payload["gorunum"]["rozetler"])
+        # Yayın kapısı (K10) açık: düğmeler etkin, gerekçe yok.
+        self.assertEqual({"izinli": True, "neden": ""}, payload["gorunum"]["zil"])
+        self.assertEqual({"allowed": True, "code": None, "reason": None}, payload["ring"])
+
+    def test_unmute_button_is_disabled_when_the_bell_computer_muted_the_day(self) -> None:
+        from okul_zili.services import UNMUTE_REFUSED_MESSAGE
+
+        cookie, _ = self.open_session()
+        page = self.request("GET", "/", cookie=cookie).text
+        self.assertIn('<button class="ikincil" id="sustur-kaldir">', page)
+        self.assertIn('id="sustur-neden" hidden>', page)
+        self.service.snapshot = snapshot(muted_today=True, unmute_allowed=False)
+        page = self.request("GET", "/", cookie=cookie).text
+        self.assertIn('<button class="ikincil" id="sustur-kaldir" disabled>', page)
+        self.assertNotIn('id="sustur-neden" hidden', page)
+        self.assertIn("zil bilgisayarından açıldı; panelden kaldırılamaz", page)
+        # "AÇ", "Sesi durdur" ve erteleme açık kalır.
+        today = page.split("<h2>Bugün</h2>", 1)[1].split("</section>", 1)[0]
+        self.assertEqual(1, today.count("disabled"))
+        payload = json.loads(self.request("GET", "/durum.json", cookie=cookie).body)
+        self.assertEqual(
+            {"kaldirilabilir": False, "neden": UNMUTE_REFUSED_MESSAGE}, payload["gorunum"]["sustur"]
+        )
+        self.assertFalse(payload["unmute_allowed"])
+        script = (Path(remote_panel.__file__).parent / "assets" / "panel" / "panel.js").read_text(encoding="utf-8")
+        self.assertIn('el("sustur-kaldir")', script)
+        self.assertIn("kaldir.disabled = !kaldirilabilir", script)
+
+    def test_ring_buttons_are_disabled_with_the_reason_while_the_gate_is_closed(self) -> None:
+        cookie, _ = self.open_session()
+        page = self.request("GET", "/", cookie=cookie).text
+        ring_section = page.split('id="zil-dugmeleri"', 1)[1].split("</section>", 1)[0]
+        self.assertNotIn("disabled", ring_section)
+        self.assertIn('id="zil-neden" hidden>', page)
+        reason = "Okul saati dışında panelden zil çalınamaz <b>"
+        self.service.snapshot = snapshot(
+            ring_allowed=False, ring_blocked_code="kapi_saat_disi", ring_blocked_reason=reason
+        )
+        page = self.request("GET", "/", cookie=cookie).text
+        ring_section = page.split('id="zil-dugmeleri"', 1)[1].split("</section>", 1)[0]
+        self.assertEqual(ring_section.count("<button disabled>"), ring_section.count("<button"))
+        self.assertGreaterEqual(ring_section.count("<button disabled>"), 5)
+        self.assertIn("Okul saati dışında panelden zil çalınamaz &lt;b&gt;</p>", page)
+        self.assertNotIn('id="zil-neden" hidden', page)
+        # "Sesi durdur" ve öbür eylemler açık kalır.
+        rest = page.split("<h2>Ses</h2>", 1)[1]
+        self.assertNotIn("disabled", rest)
+        payload = json.loads(self.request("GET", "/durum.json", cookie=cookie).body)
+        self.assertEqual({"izinli": False, "neden": reason}, payload["gorunum"]["zil"])
+        self.assertEqual("kapi_saat_disi", payload["ring"]["code"])
 
 
 class ActionTests(PanelTestCase):
@@ -1376,7 +2927,7 @@ class LifecycleTests(PanelMixin, unittest.TestCase):
                 self.assertFalse(server.start())
                 self.assertFalse(server.is_running)
                 self.assertEqual(
-                    "Panel bu sürümde yalnız bu bilgisayarda çalışır.", server.last_error
+                    "Panelin yerel dinleyicisi yalnız 127.0.0.1 olabilir.", server.last_error
                 )
 
     def test_invalid_port_does_not_raise(self) -> None:
@@ -1687,7 +3238,7 @@ class SourceTests(unittest.TestCase):
             package / "assets" / "panel" / "panel.js",
         ]
         # Belgelenmiş geri döngü biçimleri: kaynak denetimi ve panel adresi.
-        allowed_tails = ('"', "<Host>", "{address[0]}:{address[1]}")
+        allowed_tails = ('"', "<Host>", "{address[0]}:{address[1]}", "{address}:{bound}")
         for source in sources:
             text = source.read_text(encoding="utf-8")
             with self.subTest(source=source.name):

@@ -37,8 +37,13 @@ yoktur; `.venv` 3.13'tür ve PyInstaller içermez. Testleri ve derlemeyi
   `time_check.py` (varsayılan kapalı SNTP) ve `update_check.py` (varsayılan
   açık, haftada bir, yalnız `okulapp.org/okul-zili/surum.json`; kimlik/sürüm
   göndermez, yalnız bildirir). **Gelen** tek istisna: `remote_panel.py`
-  (yerel panel; varsayılan kapalı, yalnız yerel yönetici açar, bu sürümde
-  yalnız `127.0.0.1`'i dinler, modül yalnız panel açılırken tembel yüklenir —
+  (yerel panel; varsayılan kapalı, yalnız yerel yönetici açar; varsayılan
+  erişim kapsamı "yalnız bu bilgisayar"dır ve yalnız `127.0.0.1` dinlenir.
+  Okul ağına açma [Faz 11] yalnız yerel yöneticinin risk bilgilendirmesini
+  onaylamasıyla olur: `127.0.0.1`'e ek olarak yöneticinin seçtiği TEK özel
+  IPv4 adresi dinlenir, asla `0.0.0.0`, IPv6 yok; özel ağ dışı istemci her
+  kapsamda reddedilir; şüphede [onay/adres/liste eksik ya da geçersiz] kapsam
+  "yalnız bu bilgisayar"a düşer. Modül yalnız panel açılırken tembel yüklenir —
   kapalıyken dinleyen kapı yoktur ve `http.server` sürece girmez).
   `test_packaging.py` diğer tüm modüllerde ağ istemcisi ve sunucusu importunu
   (`socket`, `urllib`, `requests`, `http.server`…) reddeder; `remote_panel.py`

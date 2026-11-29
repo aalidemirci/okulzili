@@ -1,10 +1,28 @@
-"""Yalnız bu bilgisayarda çalışan yerel panel sunucusu (Faz 10.3).
+"""Yerel panel sunucusu (Faz 10.3; Faz 11'de isteğe bağlı olarak okul ağına açılır).
 
 DÖRDÜNCÜ BİLİNÇLİ AĞ İSTİSNASI — ve tek GELEN bağlantı istisnası. Paket içinde
 ``http.server`` / ``socketserver`` / ``socket`` içe aktarabilen tek modül
 budur; varsayılan kapalıdır ve uygulama onu yalnız panel açıkken (tembel) içe
-aktarır. Faz 10'da sunucu yalnız ``127.0.0.1`` adresine bağlanır ve geri döngü
-dışından gelen bağlantıyı yanıt vermeden kapatır.
+aktarır.
+
+Dinleyiciler (Faz 11, K1–K3):
+
+* YEREL dinleyici her zaman ve yalnız ``127.0.0.1``'dedir; geri döngü dışından
+  gelen bağlantıyı yanıt vermeden kapatır.
+* AĞ dinleyicisi yalnız etkin kapsam "liste" ya da "yerel ağ" iken, yöneticinin
+  seçtiği TEK IPv4 adresinde açılır. ``0.0.0.0`` hiçbir yolda kullanılmaz;
+  IPv6 dinlenmez. Adres bu bilgisayarda yoksa ağ dinleyicisi açılmaz, yerel
+  dinleyici çalışmaya devam eder ve ``NETWORK_RETRY_SECONDS`` aralıkla yeniden
+  denenir.
+* Her bağlantıda, HTTP ayrıştırılmadan ÖNCE soketin karşı adresi
+  ``remote_access.decide_client`` ile denetlenir: özel ağ dışı adres her
+  kapsamda, liste dışı adres "liste" kapsamında yanıtsız kapatılır. Karar
+  yalnız soket adresine bakar; ``X-Forwarded-For`` / ``Forwarded`` /
+  ``X-Real-IP`` başlıkları hiçbir yerde okunmaz.
+* ``Host`` izin listesi dinleyiciye göredir: yerelde ``127.0.0.1:kapı`` ve
+  ``localhost:kapı``, ağda yalnız ``<seçili adres>:kapı``.
+* Bağlantı sınırları: toplam 16; bu bilgisayar dışındaki adreslerin toplamı 12
+  (yerel kullanıcıya her zaman yer kalır); bu bilgisayar dışındaki tek adres 4.
 
 Temel kararlar:
 
@@ -32,7 +50,9 @@ Temel kararlar:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
+from collections import deque
 import errno
 import hashlib
 import html
@@ -53,15 +73,29 @@ from .remote_access import (
     LOOPBACK_HOST,
     MAX_PORT,
     MIN_PORT,
+    RISK_TEXT_VERSION,
+    SCOPE_LIST,
+    SCOPE_LOCAL,
+    SCOPE_NETWORK,
+    ClientDecision,
     PanelThrottle,
     RemoteAccessRepository,
     Session,
     SessionStore,
     ThrottleResult,
+    decide_client,
     generate_password,
     is_loopback_client,
+    read_local_ipv4_addresses,
+    validate_bind_address,
 )
-from .services import Actor, ServiceResult, StatusSnapshot, safe_sound_ids
+from .services import (
+    UNMUTE_REFUSED_MESSAGE,
+    Actor,
+    ServiceResult,
+    StatusSnapshot,
+    safe_sound_ids,
+)
 from .sound_catalog import SOUND_BY_ID
 
 
@@ -78,6 +112,29 @@ MAX_HEADER_COUNT = 40
 MAX_BODY_BYTES = 8192
 MAX_FORM_FIELDS = 8
 MAX_CONNECTIONS = 16
+# Bu bilgisayar dışındaki TEK adresin eşzamanlı bağlantı sınırı (K6-d) ve bu
+# bilgisayar dışındaki adreslerin toplam sınırı. Toplam sınırın altında tutulur:
+# ağdaki istemciler bütün yuvaları doldursa bile zil bilgisayarının kendi
+# tarayıcısına yer kalır. Geri döngü yalnız toplam sınıra tabidir.
+MAX_CONNECTIONS_PER_CLIENT = 4
+MAX_NETWORK_CONNECTIONS = 12
+# Ağ dinleyicisi açılamadıysa (adres yok, kapı dolu) bu aralıkla yeniden denenir;
+# açıkken seçili adresin hâlâ bu bilgisayarda olduğu aynı aralıkla denetlenir.
+NETWORK_RETRY_SECONDS = 30.0
+LISTENER_LOCAL = "yerel"
+LISTENER_NETWORK = "ag"
+# Ağ dinleyicisinin durum kodları (``PanelServer.network_state``).
+NETWORK_OFF = "kapali"
+NETWORK_LISTENING = "dinliyor"
+NETWORK_ADDRESS_MISSING = "adres_yok"
+NETWORK_PORT_BUSY = "kapi_kullanimda"
+NETWORK_ERROR = "hata"
+# Güvenlik duvarı kuralı yok/uygun değil: ağ dinleyicisi bilerek AÇILMAZ (K7).
+NETWORK_FIREWALL = "duvar_kurali"
+# İlk uzak girişi bildirilmiş adreslerin üst sınırı.
+MAX_ANNOUNCED_CLIENTS = 64
+# Henüz bildirilmemiş "ilk uzak giriş" kayıtlarından en çok kaçı bekletilir.
+MAX_PENDING_REMOTE_LOGINS = 8
 # Sınır aşımında "meşgul" yanıtı gönderen kısa ömürlü iş parçacığı sayısı.
 MAX_REFUSAL_THREADS = 4
 REQUEST_TIMEOUT_SECONDS = 10.0
@@ -154,7 +211,12 @@ _ERROR_TEXT: dict[int, str] = {
 _LOGIN_MESSAGES: dict[str, str] = {
     "hatali": "Parola hatalı.",
     "bekle": "Çok fazla hatalı deneme yapıldı.",
-    "kilitli": "Çok fazla hatalı deneme nedeniyle panel girişi geçici olarak kapatıldı.",
+    "kilitli": (
+        "Çok fazla hatalı deneme nedeniyle bu cihazdan giriş geçici olarak kapatıldı. "
+        "Denemeleri siz yapmadıysanız ağdaki başka bir cihaz yapmış olabilir. Beklemek "
+        "istemiyorsanız zil bilgisayarında Yönetim merkezi › Yerel panel › "
+        "“Giriş kilidini sıfırla” kullanılabilir."
+    ),
     "degisti": "Panel parolası ya da ayarı az önce değişti; yeniden giriş yapın.",
     "mesgul": "Panel şu anda meşgul; birkaç saniye sonra yeniden deneyin.",
     "cikis": "Oturum kapatıldı.",
@@ -390,6 +452,18 @@ def _view(status: StatusSnapshot) -> dict[str, Any]:
         "rozetler": badges,
         "erteleme": deferral_text,
         "bildirimler": notices,
+        # Yayın kapısı (K10): zil düğmeleri etkin mi, değilse nedeni.
+        "zil": {
+            "izinli": bool(getattr(status, "ring_allowed", True)),
+            "neden": str(getattr(status, "ring_blocked_reason", None) or ""),
+        },
+        # “Bugün zil çalma”yı zil bilgisayarı açtıysa panelden kaldırılamaz (K10).
+        "sustur": {
+            "kaldirilabilir": bool(getattr(status, "unmute_allowed", True)),
+            "neden": (
+                "" if bool(getattr(status, "unmute_allowed", True)) else UNMUTE_REFUSED_MESSAGE
+            ),
+        },
     }
 
 
@@ -443,8 +517,21 @@ def _hidden(csrf: str, **fields: str) -> str:
     )
 
 
-def _panel_page(status: StatusSnapshot, csrf: str, flash: tuple[bool, str] | None) -> bytes:
+_SCOPE_FOOTERS: dict[str, str] = {
+    SCOPE_LOCAL: "yalnız bu bilgisayardan erişilir.",
+    SCOPE_LIST: "yalnız izin verilen adreslerden erişilir; bağlantı şifresizdir.",
+    SCOPE_NETWORK: "okul ağındaki cihazlardan erişilir; bağlantı şifresizdir.",
+}
+
+
+def _panel_page(
+    status: StatusSnapshot,
+    csrf: str,
+    flash: tuple[bool, str] | None,
+    scope: str = SCOPE_LOCAL,
+) -> bytes:
     view = _view(status)
+    footer = _SCOPE_FOOTERS.get(scope, _SCOPE_FOOTERS[SCOPE_LOCAL])
     flash_html = ""
     if flash is not None:
         kind = "ileti-tamam" if flash[0] else "ileti-ret"
@@ -453,11 +540,25 @@ def _panel_page(status: StatusSnapshot, csrf: str, flash: tuple[bool, str] | Non
         f'<span class="rozet rozet-{_e(item["tur"])}">{_e(item["metin"])}</span>'
         for item in view["rozetler"]
     )
+    # Yayın kapısı kapalıyken düğmeler devre dışı ve gerekçeli görünür; asıl
+    # denetim hizmet katmanındadır (düğme elle etkinleştirilse de istek reddedilir).
+    ring_open = bool(view["zil"]["izinli"])
+    ring_disabled = "" if ring_open else " disabled"
     ring_forms = "".join(
         '<form method="post" action="/eylem/zil">'
         f"{_hidden(csrf, ses=sound_id)}"
-        f"<button>{_e(SOUND_BY_ID[sound_id].label)}</button></form>"
+        f"<button{ring_disabled}>{_e(SOUND_BY_ID[sound_id].label)}</button></form>"
         for sound_id in safe_sound_ids()
+    )
+    ring_note = (
+        f'<p class="ileti ileti-ret" id="zil-neden"{"" if not ring_open else " hidden"}>'
+        f'{_e(view["zil"]["neden"])}</p>'
+    )
+    unmute_open = bool(view["sustur"]["kaldirilabilir"])
+    unmute_disabled = "" if unmute_open else " disabled"
+    unmute_note = (
+        f'<p class="ileti ileti-ret" id="sustur-neden"{"" if not unmute_open else " hidden"}>'
+        f'{_e(view["sustur"]["neden"])}</p>'
     )
     notices = "".join(f"<li>{_e(line)}</li>" for line in view["bildirimler"]) or (
         "<li>Bildirim yok.</li>"
@@ -475,21 +576,23 @@ def _panel_page(status: StatusSnapshot, csrf: str, flash: tuple[bool, str] | Non
         f'<p>Şu anda çalan: <strong id="calan">{_e(view["calan"])}</strong></p>'
         f'<p id="rozetler">{badges}</p>'
         '<p class="soluk"><a href="/">Yenile</a></p></section>'
-        f'<section class="kart"><h2>Zil çal</h2><div class="dugmeler">{ring_forms}</div></section>'
+        f'<section class="kart"><h2>Zil çal</h2>{ring_note}'
+        f'<div class="dugmeler" id="zil-dugmeleri">{ring_forms}</div></section>'
         '<section class="kart"><h2>Ses</h2><div class="dugmeler">'
         f'<form method="post" action="/eylem/durdur">{_hidden(csrf)}'
         '<button class="tehlike">Sesi durdur</button></form></div></section>'
-        '<section class="kart"><h2>Bugün</h2><div class="dugmeler">'
+        f'<section class="kart"><h2>Bugün</h2>{unmute_note}<div class="dugmeler">'
         f'<form method="post" action="/eylem/sustur">{_hidden(csrf, hedef="ac")}'
         '<button class="ikincil">Bugün zil çalma: AÇ</button></form>'
         f'<form method="post" action="/eylem/sustur">{_hidden(csrf, hedef="kapat")}'
-        '<button class="ikincil">Bugün zil çalma: KALDIR</button></form>'
+        f'<button class="ikincil" id="sustur-kaldir"{unmute_disabled}>'
+        "Bugün zil çalma: KALDIR</button></form>"
         f'<form method="post" action="/eylem/ertele">{_hidden(csrf)}'
         f"<button>Sonraki zili {DEFER_MINUTES} dk ertele</button></form></div>"
         f'<p class="soluk" id="erteleme">{_e(view["erteleme"])}</p></section>'
         '<section class="kart"><h2>Son bildirimler</h2>'
         f'<ul id="bildirimler">{notices}</ul></section>'
-        f'<p class="soluk">Okul Zili {_e(status.version)} · yalnız bu bilgisayardan erişilir.</p>'
+        f'<p class="soluk" id="kapsam">Okul Zili {_e(status.version)} · {_e(footer)}</p>'
     )
     return _page(_e(status.school_name), body, script=True)
 
@@ -573,6 +676,8 @@ class _EventLimiter:
 
 
 class _PanelHTTPServer(http.server.ThreadingHTTPServer):
+    """Tek dinleyici (yerel ya da ağ). Bağlantı sayımı ``PanelServer``'da ortaktır."""
+
     daemon_threads = True
     # Asılı kalan bir istemci kapanışı bekletmesin.
     block_on_close = False
@@ -583,11 +688,20 @@ class _PanelHTTPServer(http.server.ThreadingHTTPServer):
     allow_reuse_port = False
     request_queue_size = MAX_CONNECTIONS
 
-    def __init__(self, address: tuple[str, int], panel: "PanelServer") -> None:
+    def __init__(
+        self,
+        address: tuple[str, int],
+        panel: "PanelServer",
+        *,
+        listener: str = LISTENER_LOCAL,
+        logical_host: str = LOOPBACK_HOST,
+    ) -> None:
         self.panel = panel
-        self._connection_lock = threading.Lock()
-        self._connections: set[socket.socket] = set()
-        self._refusing = 0
+        # Dinleyicinin türü ve kullanıcıya görünen adresi (sınamada soket adresi
+        # geri döngüde kalırken mantıksal adres ağ adresidir).
+        self.listener = listener
+        self.logical_host = logical_host
+        self.allowed_hosts: frozenset[str] = frozenset()
         # ``stop`` kurar: bekleyen işleyiciler bir sonraki okuma diliminde çıkar.
         self.stopping = threading.Event()
         super().__init__(address, _PanelHandler)
@@ -602,47 +716,63 @@ class _PanelHTTPServer(http.server.ThreadingHTTPServer):
         self.server_name = str(host)
         self.server_port = int(port)
 
+    def service_actions(self) -> None:
+        # Yerel dinleyicinin döngüsü panelin bakım adımını da yürütür: ayar
+        # değişikliğini uygular, ağ dinleyicisini yeniden dener.
+        if self.listener == LISTENER_LOCAL and not self.stopping.is_set():
+            self.panel._maintain()
+
     def verify_request(self, request: Any, client_address: Any) -> bool:
+        """HTTP ayrıştırılmadan ÖNCE: karşı adres bu kapsamda kabul ediliyor mu."""
+        client = ""
         try:
-            allowed = is_loopback_client(client_address[0])
+            client = self.panel._peer(client_address, self.listener)
+            decision = self.panel._decide(client, self.listener)
         except Exception:
-            allowed = False
-        if not allowed:
-            self.panel._events.log("panel_baglanti_reddi", "uyarı", neden="adres")
-        return allowed
+            decision = ClientDecision(False, "adres_gecersiz")
+        if not decision.allowed:
+            # Kaynak adres kayda girer: "kapıyı kim çaldı" sorusu yanıtlanabilsin.
+            self.panel._events.log(
+                "panel_baglanti_reddi",
+                "uyarı",
+                neden="adres",
+                ayrinti=decision.reason,
+                kaynak=str(client)[:64],
+            )
+        return decision.allowed
 
     def process_request(self, request: Any, client_address: Any) -> None:
-        with self._connection_lock:
-            if len(self._connections) >= self.panel._max_connections:
-                over_limit = True
-            else:
-                over_limit = False
-                self._connections.add(request)
-        if over_limit:
-            self.panel._events.log("panel_baglanti_reddi", "uyarı", neden="sinir")
+        panel = self.panel
+        try:
+            client = panel._peer(client_address, self.listener)
+        except Exception:
+            client = ""
+        refused = panel._admit(request, client, self.listener)
+        if refused is not None:
+            panel._events.log(
+                "panel_baglanti_reddi",
+                "uyarı",
+                neden="sinir",
+                ayrinti=refused,
+                kaynak=str(client)[:64],
+            )
             # Kısa, sabit bir 503: sessiz kapatma tanıyı zorlaştırır. Yanıt ayrı,
             # ~1 sn ömürlü iş parçacığından gider (kabul döngüsü beklemez); bu
             # yuvalar da doluysa bağlantı yanıtsız kapatılır.
-            with self._connection_lock:
-                refuse = self._refusing < MAX_REFUSAL_THREADS
-                if refuse:
-                    self._refusing += 1
-            if refuse:
+            if panel._begin_refusal():
                 try:
                     threading.Thread(
                         target=self._refuse_busy, args=(request,), name="yerel-panel-ret", daemon=True
                     ).start()
                     return
                 except Exception:
-                    with self._connection_lock:
-                        self._refusing -= 1
+                    panel._end_refusal()
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
-            with self._connection_lock:
-                self._connections.discard(request)
+            panel._release(request)
             raise
 
     def _refuse_busy(self, request: Any) -> None:
@@ -668,8 +798,7 @@ class _PanelHTTPServer(http.server.ThreadingHTTPServer):
         except OSError:
             pass
         finally:
-            with self._connection_lock:
-                self._refusing -= 1
+            self.panel._end_refusal()
             try:
                 request.close()
             except OSError:
@@ -679,8 +808,7 @@ class _PanelHTTPServer(http.server.ThreadingHTTPServer):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            with self._connection_lock:
-                self._connections.discard(request)
+            self.panel._release(request)
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         # Varsayılan uygulama sys.stderr'e yazar; penceresiz exe'de yoktur.
@@ -692,28 +820,17 @@ class _PanelHTTPServer(http.server.ThreadingHTTPServer):
         )
 
     def active_connections(self) -> int:
-        with self._connection_lock:
-            return len(self._connections)
+        return self.panel._connection_count(self.listener)
 
     def close_connections(self) -> None:
-        """Açık istemci soketlerini kapatır ve bekleyen işleyicileri uyandırır.
+        """Bu dinleyicinin açık istemci soketlerini kapatır, bekleyen işleyicileri uyandırır.
 
         Linux'ta ``shutdown`` bekleyen ``recv``'i hemen döndürür. Windows'ta
         başka iş parçacığından kapatma bekleyen okumayı uyandırmaz; işleyici
         ``stopping`` bayrağını en geç ``RECV_SLICE_SECONDS`` sonra görüp çıkar.
         """
         self.stopping.set()
-        with self._connection_lock:
-            connections = list(self._connections)
-        for connection in connections:
-            try:
-                connection.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
-                connection.close()
-            except OSError:
-                pass
+        self.panel._close_connections(lambda entry: entry[2] == self.listener)
 
 
 class _PanelHandler(http.server.BaseHTTPRequestHandler):
@@ -757,9 +874,10 @@ class _PanelHandler(http.server.BaseHTTPRequestHandler):
                     pass
 
     def _serve(self, panel: "PanelServer") -> None:
-        client = str(self.client_address[0])
-        # 1) İstemci adresi (Faz 10: yalnız geri döngü). Yanıt verilmez.
-        if not is_loopback_client(client):
+        # 1) İstemci adresi: YALNIZ soketin karşı adresi; etkin kapsama göre
+        # (bağlantı kabulündeki denetimin yinelenmesi). Yanıt verilmez.
+        client = panel._peer(self.client_address, self.server.listener)
+        if not panel._decide(client, self.server.listener).allowed:
             return
         started = time.monotonic()
         # İsteğin tamamı (başlıklar + gövde) için tek ve kısa okuma süresi:
@@ -770,7 +888,7 @@ class _PanelHandler(http.server.BaseHTTPRequestHandler):
             method, target, headers, rest = self._read_head(deadline)
             # 2) Host izin listesi: oturumdan ve yöntemden önce (DNS rebinding).
             hosts = headers.get("host", [])
-            if len(hosts) != 1 or hosts[0] not in panel._allowed_hosts:
+            if len(hosts) != 1 or hosts[0] not in self.server.allowed_hosts:
                 self._reject(panel, 421, "host", body=b"")
                 return
             host = hosts[0]
@@ -960,7 +1078,10 @@ class _PanelHandler(http.server.BaseHTTPRequestHandler):
             code = query[2:] if query.startswith("m=") else ""
             self._send(
                 200,
-                _login_page(_LOGIN_MESSAGES.get(code), panel.throttle.wait_seconds(client)),
+                _login_page(
+                    _LOGIN_MESSAGES.get(code),
+                    panel.throttle.wait_seconds(panel._throttle_client(client)),
+                ),
             )
             return
         if path == "/durum.json":
@@ -986,7 +1107,9 @@ class _PanelHandler(http.server.BaseHTTPRequestHandler):
                 return
             try:
                 status = panel._service.status()
-                page = _panel_page(status, session.csrf_token, panel._take_flash(session_id))
+                page = _panel_page(
+                    status, session.csrf_token, panel._take_flash(session_id), panel.scope
+                )
             except Exception as exc:
                 panel._events.log("panel_durum_hatasi", "kritik", hata=type(exc).__name__)
                 self._send_error(500)
@@ -1083,8 +1206,10 @@ class _PanelHandler(http.server.BaseHTTPRequestHandler):
         # da panel durdurulursa (``invalidate_all``) bu giriş oturum alamaz.
         generation = panel.sessions.generation
         try:
+            # Bu bilgisayarın kendi ağ adresi de "yerel" deneme anahtarını paylaşır.
             result = panel.throttle.attempt(
-                client, lambda: panel._repository.verify_password(password)
+                panel._throttle_client(client),
+                lambda: panel._repository.verify_password(password),
             )
         except Exception:
             result = ThrottleResult(False, "hatali", 0)
@@ -1108,6 +1233,8 @@ class _PanelHandler(http.server.BaseHTTPRequestHandler):
         if session is None:
             self._redirect(f"/giris?m={code if code in _LOGIN_MESSAGES else 'hatali'}")
             return
+        if not panel._is_local_client(client):
+            panel._note_remote_login(client)
         previous = _cookie_value(headers)
         if previous is not None:
             # Eski oturum kimliği yeni girişle yaşamaz (oturum sabitleme).
@@ -1172,6 +1299,9 @@ class _PanelHandler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:
             panel._events.log("panel_eylem_hatasi", "kritik", hata=type(exc).__name__)
             ok, message = False, "İşlem tamamlanamadı."
+        if not panel._is_local_client(client):
+            # Yerel görünürlük (K8): son uzak eylem; yalnız eylem kodu ve sonuç.
+            panel._note_remote_action(client, path.rsplit("/", 1)[-1], ok)
         panel._set_flash(session_id, ok, message)
         self._redirect("/")
 
@@ -1213,14 +1343,80 @@ def _load_assets() -> dict[str, bytes]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class NetworkState:
+    """Ağ dinleyicisinin durumu.
+
+    ``code``: ``NETWORK_OFF`` (ağ erişimi istenmiyor ya da etkin değil) ·
+    ``NETWORK_LISTENING`` · ``NETWORK_ADDRESS_MISSING`` (seçili adres bu
+    bilgisayarda yok) · ``NETWORK_PORT_BUSY`` · ``NETWORK_ERROR`` ·
+    ``NETWORK_FIREWALL`` (güvenlik duvarı kuralı kurulana kadar bilerek kapalı).
+    ``detail`` kullanıcıya gösterilebilir Türkçe açıklamadır (dinlerken boş).
+    """
+
+    code: str
+    address: str = ""
+    url: str | None = None
+    detail: str = ""
+
+    @property
+    def listening(self) -> bool:
+        return self.code == NETWORK_LISTENING
+
+    @property
+    def failed(self) -> bool:
+        return self.code not in (NETWORK_OFF, NETWORK_LISTENING)
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteEvent:
+    """Bu bilgisayar dışından gelen son giriş ya da eylem (yerel görünürlük, K8).
+
+    ``what`` giriş için ``"giris"``, eylem için eylem kodudur (``"zil"``,
+    ``"durdur"``, ``"sustur"``, ``"ertele"``). ``when`` zil bilgisayarının
+    yerel saatidir (ISO 8601). Parola, belirteç ya da serbest metin içermez.
+    """
+
+    client: str
+    what: str
+    when: str
+    ok: bool = True
+    role: str = PANEL_ROLE
+
+
+def _is_address_missing(error: OSError) -> bool:
+    return error.errno == errno.EADDRNOTAVAIL or getattr(error, "winerror", None) == 10049
+
+
+def _is_port_busy(error: OSError) -> bool:
+    return error.errno in (errno.EADDRINUSE, errno.EACCES) or getattr(error, "winerror", None) in (
+        10013,
+        10048,
+    )
+
+
 class PanelServer:
-    """Yerel panelin yaşam döngüsü: ``start`` / ``stop`` yinelenebilir ve istisna fırlatmaz.
+    """Panelin yaşam döngüsü: ``start`` / ``stop`` yinelenebilir ve istisna fırlatmaz.
 
     ``throttle`` ve ``sessions`` verilmezse burada kurulur ve öznitelik olarak
     açıktır: uygulama ``throttle.take_sustained_alarm()`` / ``take_global_alarm()``
     / ``take_client_alarm()`` ile giriş uyarılarını izler, parola değişince ``sessions.invalidate_all()``
     çağırır (oturum kuşağı ilerler; doğrulaması süren giriş oturum alamaz).
     ``stop`` bütün oturumları kapatır.
+
+    Ağ erişimi (Faz 11) depodan CANLI okunur: etkin kapsam, izin listesi ve
+    bağlanma adresi her bağlantıda yeniden değerlendirilir; ayar değişince
+    yerel dinleyicinin döngüsü (en geç ~0,2 sn içinde) ağ dinleyicisini açar ya
+    da kapatır ve artık izinli olmayan adreslerin oturumlarını düşürür
+    (``apply_access_change`` aynı işi hemen yapar). Deponun bu alanları yoksa
+    ya da okunamıyorsa kapsam "yalnız bu bilgisayar"dır.
+
+    Sınama kancaları (üretimde verilmez): ``network_bind`` ağ dinleyicisinin
+    gerçek soket adresini değiştirir (``(seçili adres, kapı) -> (adres, kapı)``;
+    sınamalar ağ dinleyicisini 127.0.0.1'in boş bir kapısında açar),
+    ``peer_resolver`` soketin karşı adresini mantıksal istemci adresine çevirir
+    (``(soket adresi, dinleyici) -> adres``), ``address_lister`` bu
+    bilgisayarın adreslerini verir.
     """
 
     def __init__(
@@ -1237,6 +1433,13 @@ class PanelServer:
         request_timeout: float = REQUEST_TIMEOUT_SECONDS,
         read_timeout: float = READ_TIMEOUT_SECONDS,
         max_connections: int = MAX_CONNECTIONS,
+        max_connections_per_client: int = MAX_CONNECTIONS_PER_CLIENT,
+        max_network_connections: int | None = None,
+        network_bind: Callable[[str, int], tuple[str, int]] | None = None,
+        peer_resolver: Callable[[Any, str], str] | None = None,
+        address_lister: Callable[[], Any] | None = None,
+        network_retry_seconds: float = NETWORK_RETRY_SECONDS,
+        network_gate: Callable[[int], str | None] | None = None,
     ) -> None:
         self._service = service
         self._repository = repository
@@ -1249,15 +1452,46 @@ class PanelServer:
         self._request_timeout = max(0.05, float(request_timeout))
         self._read_timeout = min(self._request_timeout, max(0.05, float(read_timeout)))
         self._max_connections = max(1, int(max_connections))
+        self._max_per_client = max(1, int(max_connections_per_client))
+        if max_network_connections is None:
+            # Varsayılan: toplamın dörtte üçü (16 → 12); küçük sınırlarda en az 1.
+            max_network_connections = max(1, self._max_connections * 3 // 4)
+        self._max_network = max(1, min(int(max_network_connections), self._max_connections))
+        self._network_bind = network_bind
+        self._peer_resolver = peer_resolver
+        self._address_lister = (
+            address_lister if address_lister is not None else read_local_ipv4_addresses
+        )
+        self._network_gate = network_gate
+        self._network_retry = max(0.0, float(network_retry_seconds))
         self.last_error: str | None = None
         self._lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._server: _PanelHTTPServer | None = None
         self._thread: threading.Thread | None = None
-        self._allowed_hosts: frozenset[str] = frozenset()
         self._assets: dict[str, bytes] = {}
         self._flash: dict[str, tuple[bool, str]] = {}
         self._recent: dict[tuple[str, str], float] = {}
+        # Ortak bağlantı defteri: soket -> (sayım anahtarı, yerel mi, dinleyici).
+        self._connection_lock = threading.Lock()
+        self._connections: dict[Any, tuple[str, bool, str]] = {}
+        self._refusing = 0
+        # Ağ dinleyicisi (ayrı kilit: bakım adımı yerel dinleyicinin iş
+        # parçacığında koşar ve ``stop`` o iş parçacığını bekler).
+        self._net_lock = threading.RLock()
+        self._net_server: _PanelHTTPServer | None = None
+        self._net_thread: threading.Thread | None = None
+        self._net_state = NetworkState(NETWORK_OFF)
+        self._net_next_try = 0.0
+        self._net_next_check = 0.0
+        self._net_failure_pending: str | None = None
+        self._access_seen: object = None
+        self._stopping = threading.Event()
+        # Yerel görünürlük (K8).
+        self._last_remote_login: RemoteEvent | None = None
+        self._last_remote_action: RemoteEvent | None = None
+        self._remote_login_pending: deque[RemoteEvent] = deque(maxlen=MAX_PENDING_REMOTE_LOGINS)
+        self._announced: set[str] = set()
 
     # --- durum -------------------------------------------------------------
 
@@ -1268,7 +1502,7 @@ class PanelServer:
 
     @property
     def address(self) -> tuple[str, int] | None:
-        """Dinlenen ``(adres, kapı)``; çalışmıyorsa ``None``."""
+        """Yerel dinleyicinin ``(adres, kapı)`` çifti; çalışmıyorsa ``None``."""
         server = self._server
         if server is None:
             return None
@@ -1276,25 +1510,168 @@ class PanelServer:
 
     @property
     def url(self) -> str | None:
+        """Bu bilgisayardan kullanılan panel adresi (yerel dinleyici; 127.0.0.1 ve kapı)."""
         address = self.address
         return f"http://{address[0]}:{address[1]}" if address is not None else None
 
     @property
+    def network_state(self) -> NetworkState:
+        """Ağ dinleyicisinin o anki durumu (istisna fırlatmaz)."""
+        return self._net_state
+
+    @property
+    def network_url(self) -> str | None:
+        """Ağdaki cihazların kullanacağı adres; ağ dinleyicisi açık değilse ``None``."""
+        return self._net_state.url if self._net_state.listening else None
+
+    @property
+    def urls(self) -> tuple[str, ...]:
+        """Panelin açık olduğu bütün adresler: önce ağ adresi (varsa), sonra yerel."""
+        return tuple(item for item in (self.network_url, self.url) if item)
+
+    @property
+    def scope(self) -> str:
+        """O anda uygulanan erişim kapsamı (``remote_access.SCOPE_*``)."""
+        return self._access()[0]
+
+    @property
     def active_connections(self) -> int:
-        server = self._server
-        return server.active_connections() if server is not None else 0
+        with self._connection_lock:
+            return len(self._connections)
+
+    @property
+    def last_remote_login(self) -> RemoteEvent | None:
+        return self._last_remote_login
+
+    @property
+    def last_remote_action(self) -> RemoteEvent | None:
+        return self._last_remote_action
+
+    def take_remote_login(self) -> RemoteEvent | None:
+        """Bir adresin bu çalışmadaki İLK uzak girişi olduysa onu bir kez döndürür.
+
+        Aynı anda birden çok adres ilk kez girdiyse kayıtlar sırayla (en eski
+        önce) döner: her çağrı bir kayıt verir, bitince ``None``.
+        """
+        with self._state_lock:
+            return self._remote_login_pending.popleft() if self._remote_login_pending else None
+
+    def take_network_failure(self) -> str | None:
+        """Ağ dinleyicisi yeni açılamadıysa (ya da düştüyse) açıklamayı bir kez döndürür."""
+        with self._net_lock:
+            detail, self._net_failure_pending = self._net_failure_pending, None
+            return detail
+
+    # --- erişim kararı -------------------------------------------------------
+
+    def _access(self) -> tuple[str, tuple[str, ...], str]:
+        """``(etkin kapsam, izin listesi, bağlanma adresi)``; şüphede yalnız bu bilgisayar."""
+        try:
+            repository = self._repository
+            scope = repository.effective_scope
+            settings = repository.settings
+            if scope not in (SCOPE_LIST, SCOPE_NETWORK):
+                return SCOPE_LOCAL, (), ""
+            address = validate_bind_address(settings.bind_address)
+            return scope, tuple(settings.allowlist), address
+        except Exception:
+            return SCOPE_LOCAL, (), ""
+
+    def _peer(self, client_address: Any, listener: str) -> str:
+        """Bağlantının istemci adresi: YALNIZ soketin karşı adresi (başlıklar değil)."""
+        if self._peer_resolver is not None:
+            return str(self._peer_resolver(client_address, listener))
+        return str(client_address[0])
+
+    def _decide(self, client: str, listener: str) -> ClientDecision:
+        scope, allowlist, own = self._access()
+        decision = decide_client(scope, allowlist, client, own_address=own)
+        if not decision.allowed:
+            return decision
+        loopback = is_loopback_client(client)
+        # Yerel dinleyiciye yalnız geri döngüden, ağ dinleyicisine yalnız ağdan
+        # gelinir; tersi yönlendirme hatası ya da sahte adrestir.
+        if (listener == LISTENER_LOCAL) != loopback:
+            return ClientDecision(False, "dinleyici")
+        return decision
+
+    def _is_local_client(self, client: str) -> bool:
+        if is_loopback_client(client):
+            return True
+        own = self._access()[2]
+        return bool(own) and client == own
+
+    def _throttle_client(self, client: str) -> str:
+        """Deneme sayacında bu bilgisayarın kendi ağ adresi de "yerel" anahtarıdır."""
+        return LOOPBACK_HOST if self._is_local_client(client) else client
+
+    # --- bağlantı defteri ----------------------------------------------------
+
+    def _admit(self, request: Any, client: str, listener: str) -> str | None:
+        """Bağlantıya yuva ayırır; sınır aşıldıysa kısa neden kodu döndürür."""
+        local = self._is_local_client(client)
+        key = LOOPBACK_HOST if local else client
+        with self._connection_lock:
+            if len(self._connections) >= self._max_connections:
+                return "toplam"
+            if not local:
+                remote = [entry for entry in self._connections.values() if not entry[1]]
+                if len(remote) >= self._max_network:
+                    return "ag_toplami"
+                if sum(1 for entry in remote if entry[0] == key) >= self._max_per_client:
+                    return "adres_basi"
+            self._connections[request] = (key, local, listener)
+            return None
+
+    def _release(self, request: Any) -> None:
+        with self._connection_lock:
+            self._connections.pop(request, None)
+
+    def _connection_count(self, listener: str) -> int:
+        with self._connection_lock:
+            return sum(1 for entry in self._connections.values() if entry[2] == listener)
+
+    def _begin_refusal(self) -> bool:
+        with self._connection_lock:
+            if self._refusing >= MAX_REFUSAL_THREADS:
+                return False
+            self._refusing += 1
+            return True
+
+    def _end_refusal(self) -> None:
+        with self._connection_lock:
+            self._refusing -= 1
+
+    def _close_connections(self, predicate: Callable[[tuple[str, bool, str]], bool]) -> int:
+        with self._connection_lock:
+            doomed = [item for item, entry in self._connections.items() if predicate(entry)]
+        for connection in doomed:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                connection.close()
+            except OSError:
+                pass
+        return len(doomed)
 
     # --- yaşam döngüsü -----------------------------------------------------
 
     def start(self) -> bool:
-        """Sunucuyu başlatır; başarısızlıkta ``False`` döner ve ``last_error`` dolar."""
+        """Sunucuyu başlatır; başarısızlıkta ``False`` döner ve ``last_error`` dolar.
+
+        Dönüş değeri YEREL dinleyiciye aittir. Ağ dinleyicisi (istenmişse) aynı
+        çağrıda denenir; açılamazsa yerel panel çalışmaya devam eder, durum
+        ``network_state`` ile okunur ve aralıklarla yeniden denenir.
+        """
         with self._lock:
             if self._server is not None:
                 return True
             self.last_error = None
             port = self._port
             if self._host != LOOPBACK_HOST:
-                return self._fail("Panel bu sürümde yalnız bu bilgisayarda çalışır.", "adres")
+                return self._fail("Panelin yerel dinleyicisi yalnız 127.0.0.1 olabilir.", "adres")
             if (
                 isinstance(port, bool)
                 or not isinstance(port, int)
@@ -1308,31 +1685,39 @@ class PanelServer:
             try:
                 server = _PanelHTTPServer((LOOPBACK_HOST, port), self)
             except OSError as exc:
-                in_use = exc.errno in (errno.EADDRINUSE, errno.EACCES) or getattr(
-                    exc, "winerror", None
-                ) in (10013, 10048)
-                if in_use:
+                if _is_port_busy(exc):
                     return self._fail(f"Kapı {port} kullanımda.", "kapi_kullanimda")
                 return self._fail(f"Panel başlatılamadı ({type(exc).__name__}).", "soket")
             except Exception as exc:
                 return self._fail(f"Panel başlatılamadı ({type(exc).__name__}).", "bilinmiyor")
             bound = int(server.server_address[1])
-            self._allowed_hosts = frozenset({f"{LOOPBACK_HOST}:{bound}", f"localhost:{bound}"})
+            server.allowed_hosts = frozenset({f"{LOOPBACK_HOST}:{bound}", f"localhost:{bound}"})
             thread = threading.Thread(
                 target=server.serve_forever,
                 kwargs={"poll_interval": 0.2},
                 name="yerel-panel",
                 daemon=True,
             )
+            self._stopping.clear()
+            with self._net_lock:
+                self._net_state = NetworkState(NETWORK_OFF)
+                self._net_next_try = 0.0
+                self._net_failure_pending = None
+            self._server = server
+            # Ağ dinleyicisi yerel dinleyici hizmete girmeden önce denenir:
+            # ``start`` döndüğünde ağ durumu bellidir.
+            self._sync_network(force=True)
+            self._access_seen = self._access()
             try:
                 thread.start()
             except Exception as exc:
+                self._server = None
+                self._close_network("")
                 try:
                     server.server_close()
                 except OSError:
                     pass
                 return self._fail(f"Panel başlatılamadı ({type(exc).__name__}).", "is_parcacigi")
-            self._server = server
             self._thread = thread
             self._events.write("panel_baslatildi", kapi=bound)
             return True
@@ -1341,6 +1726,28 @@ class PanelServer:
         self.last_error = message
         self._events.write("panel_baslatilamadi", "kritik", neden=reason)
         return False
+
+    @staticmethod
+    def _shutdown_listener(
+        server: _PanelHTTPServer, thread: threading.Thread | None, deadline: float
+    ) -> None:
+        server.stopping.set()
+        try:
+            if thread is not None and thread.is_alive():
+                stopper = threading.Thread(
+                    target=server.shutdown, name="yerel-panel-durdur", daemon=True
+                )
+                stopper.start()
+                stopper.join(max(0.0, deadline - time.monotonic() - 0.5))
+        except Exception:
+            pass
+        try:
+            server.server_close()
+        except Exception:
+            pass
+        server.close_connections()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(max(0.0, deadline - time.monotonic()))
 
     def stop(self) -> None:
         """Sunucuyu durdurur; en çok ~3 sn sürer, asılı istemci olsa da döner."""
@@ -1351,29 +1758,317 @@ class PanelServer:
             if server is None:
                 return
             deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
-            # Önce bayrak: bekleyen işleyiciler bir sonraki okuma diliminde çıkar
-            # ve durdurma sırasında tamamlanan giriş oturum alamaz (kuşak).
+            # Önce bayraklar: bakım adımı yeni ağ dinleyicisi açmaz, bekleyen
+            # işleyiciler bir sonraki okuma diliminde çıkar ve durdurma sırasında
+            # tamamlanan giriş oturum alamaz (kuşak).
+            self._stopping.set()
             server.stopping.set()
-            try:
-                stopper = threading.Thread(
-                    target=server.shutdown, name="yerel-panel-durdur", daemon=True
-                )
-                stopper.start()
-                stopper.join(max(0.0, deadline - time.monotonic() - 0.5))
-            except Exception:
-                pass
-            try:
-                server.server_close()
-            except Exception:
-                pass
-            server.close_connections()
-            if thread is not None:
-                thread.join(max(0.0, deadline - time.monotonic()))
+            net_server = self._net_server
+            if net_server is not None:
+                net_server.stopping.set()
+            self._shutdown_listener(server, thread, deadline)
+            self._close_network("", deadline=deadline)
             self.sessions.invalidate_all()
             with self._state_lock:
                 self._flash.clear()
                 self._recent.clear()
+                self._remote_login_pending.clear()
+                self._announced.clear()
             self._events.write("panel_durduruldu")
+
+    # --- ağ dinleyicisi (K3) -------------------------------------------------
+
+    def _close_network(self, detail: str, *, code: str = NETWORK_OFF, deadline: float | None = None) -> None:
+        """Ağ dinleyicisini kapatır ve durumu ``code`` yapar (yinelenebilir)."""
+        with self._net_lock:
+            server, thread = self._net_server, self._net_thread
+            self._net_server = None
+            self._net_thread = None
+            address = self._net_state.address if code != NETWORK_OFF else ""
+            if server is not None:
+                limit = (
+                    deadline if deadline is not None else time.monotonic() + STOP_TIMEOUT_SECONDS
+                )
+                self._shutdown_listener(server, thread, limit)
+                self._events.write("panel_durduruldu", dinleyici=LISTENER_NETWORK)
+            # Durum, kapı gerçekten kapandıktan SONRA değişir: "kapalı" görünen
+            # dinleyici bağlantı kabul etmiyor demektir.
+            self._net_state = NetworkState(code, address, None, detail)
+
+    def _network_failed(self, code: str, address: str, detail: str, reason: str) -> None:
+        """Ağ dinleyicisinin açılamadığını kaydeder; yalnız durum DEĞİŞİNCE bildirir."""
+        previous = self._net_state
+        self._net_state = NetworkState(code, address, None, detail)
+        self._net_next_try = time.monotonic() + self._network_retry
+        if previous.code != code or previous.address != address:
+            self._net_failure_pending = detail
+            # ``neden`` var olan sabit kodlardandır; ayrıntı ayrı alandadır.
+            self._events.write(
+                "panel_baslatilamadi", "kritik", neden=reason, dinleyici=LISTENER_NETWORK, ayrinti=code
+            )
+
+    def _sync_network(self, *, force: bool = False) -> None:
+        """Ağ dinleyicisini ayarla eşitler: aç, kapat, yeniden dene ya da adresi denetle.
+
+        Asla ``0.0.0.0``'a bağlanmaz: bağlanılan adres her zaman depodaki
+        doğrulanmış tek adrestir. İstisna fırlatmaz.
+        """
+        with self._net_lock:
+            if self._stopping.is_set() or self._server is None:
+                return
+            scope, _, address = self._access()
+            try:
+                enabled = bool(self._repository.panel_enabled)
+            except Exception:
+                enabled = False
+            wanted = enabled and scope != SCOPE_LOCAL and bool(address)
+            current = self._net_server
+            if current is not None and (not wanted or current.logical_host != address):
+                self._close_network("")
+                current = None
+            if not wanted:
+                if self._net_state.code != NETWORK_OFF:
+                    self._net_state = NetworkState(NETWORK_OFF)
+                return
+            now = time.monotonic()
+            blocked = self._gate_detail()
+            if blocked:
+                # Güvenlik duvarı kuralı yok ya da uygun değil: dinleyici açılmaz,
+                # açıksa kapatılır. Böylece Windows'un kendi "erişime izin ver"
+                # penceresi ve onun yazacağı geniş ya da engelleyen kurallar oluşmaz.
+                if current is not None:
+                    self._close_network("")
+                previous = self._net_state
+                self._net_state = NetworkState(NETWORK_FIREWALL, address, None, blocked)
+                self._net_next_try = now + self._network_retry
+                if previous.code != NETWORK_FIREWALL:
+                    self._events.write(
+                        "panel_baslatilamadi",
+                        "uyarı",
+                        neden="guvenlik_duvari",
+                        dinleyici=LISTENER_NETWORK,
+                    )
+                return
+            if current is not None:
+                if force or now >= self._net_next_check:
+                    self._net_next_check = now + self._network_retry
+                    if not self._address_present(address):
+                        self._close_network("")
+                        self._network_failed(
+                            NETWORK_ADDRESS_MISSING,
+                            address,
+                            self._missing_text(address),
+                            "soket",
+                        )
+                return
+            if not force and now < self._net_next_try:
+                return
+            if not self._address_present(address):
+                # Adresin yokluğu kesin: bağlanma denenmez (durum değişmediyse
+                # yeni bildirim de üretilmez), bir sonraki aralıkta yeniden bakılır.
+                self._network_failed(
+                    NETWORK_ADDRESS_MISSING, address, self._missing_text(address), "soket"
+                )
+                return
+            self._open_network(address)
+
+    def set_network_gate(self, gate: Callable[[int], str | None] | None) -> None:
+        """Ağ dinleyicisi kapısını bağlar (``start`` öncesinde, denetleyici çağırır).
+
+        ``gate(kapı)`` ``None`` dönerse ağ dinleyicisi açılabilir; metin dönerse
+        açılmaz ve metin durum ayrıntısı olur (``NETWORK_FIREWALL``). Kapı
+        verilmemişse (sınamalar, Windows dışı) engel yoktur.
+        """
+        self._network_gate = gate
+
+    def _gate_detail(self) -> str | None:
+        gate = self._network_gate
+        local = self._server
+        if gate is None or local is None:
+            return None
+        try:
+            detail = gate(int(local.server_address[1]))
+        except Exception:
+            return None
+        return str(detail) if detail else None
+
+    def _address_present(self, address: str) -> bool:
+        """Seçili adres hâlâ bu bilgisayarda mı? Okunamıyorsa "var" sayılır.
+
+        ``address_lister`` ``None`` döndürür ya da istisna fırlatırsa durum
+        "bilinmiyor"dur ve çalışan dinleyici kapatılmaz. BOŞ liste ise "tablo
+        okundu, okul ağı adresi yok" demektir (tek ağ kartlı bilgisayarda kablo
+        çekildi, Wi-Fi koptu): adres YOK sayılır.
+        """
+        try:
+            listed = self._address_lister()
+            if listed is None:
+                return True
+            addresses = tuple(str(item) for item in listed)
+        except Exception:
+            return True
+        return address in addresses
+
+    @staticmethod
+    def _missing_text(address: str) -> str:
+        return (
+            f"Seçili ağ adresi ({address}) bu bilgisayarda bulunamadı. Panel yalnız bu "
+            "bilgisayardan açılıyor; adres geri gelince kendiliğinden yeniden denenir. "
+            "Adres kalıcı olarak değiştiyse Yönetim merkezi › Yerel panel bölümünden yeni "
+            "adresi seçin."
+        )
+
+    def _open_network(self, address: str) -> None:
+        local = self._server
+        if local is None:
+            return
+        port = int(local.server_address[1])
+        target: tuple[str, int] = (address, port)
+        try:
+            if self._network_bind is not None:
+                # Sınama kancası; ``OSError`` gerçek bağlanma hatası gibi sınıflanır.
+                target = self._network_bind(address, port)
+            if str(target[0]) in ("", "0.0.0.0", "::"):
+                # İkinci engel: joker adres hiçbir yoldan dinlenmez.
+                self._network_failed(
+                    NETWORK_ERROR, address, "Ağ dinleyicisi açılamadı.", "soket"
+                )
+                return
+            server = _PanelHTTPServer(
+                (str(target[0]), int(target[1])),
+                self,
+                listener=LISTENER_NETWORK,
+                logical_host=address,
+            )
+        except OSError as exc:
+            if _is_address_missing(exc):
+                self._network_failed(
+                    NETWORK_ADDRESS_MISSING, address, self._missing_text(address), "soket"
+                )
+            elif _is_port_busy(exc):
+                self._network_failed(
+                    NETWORK_PORT_BUSY,
+                    address,
+                    f"Ağ adresinde ({address}) kapı {port} kullanımda; ağ paneli açılamadı. "
+                    "Panel yalnız bu bilgisayardan açılıyor. Kapı numarasını değiştirin.",
+                    "kapi_kullanimda",
+                )
+            else:
+                self._network_failed(
+                    NETWORK_ERROR,
+                    address,
+                    f"Ağ paneli açılamadı ({type(exc).__name__}). Panel yalnız bu "
+                    "bilgisayardan açılıyor.",
+                    "soket",
+                )
+            return
+        except Exception as exc:
+            self._network_failed(
+                NETWORK_ERROR,
+                address,
+                f"Ağ paneli açılamadı ({type(exc).__name__}). Panel yalnız bu bilgisayardan açılıyor.",
+                "bilinmiyor",
+            )
+            return
+        bound = int(server.server_address[1])
+        server.allowed_hosts = frozenset({f"{address}:{bound}"})
+        thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.2},
+            name="yerel-panel-ag",
+            daemon=True,
+        )
+        try:
+            thread.start()
+        except Exception:
+            try:
+                server.server_close()
+            except OSError:
+                pass
+            self._network_failed(NETWORK_ERROR, address, "Ağ dinleyicisi açılamadı.", "is_parcacigi")
+            return
+        self._net_server = server
+        self._net_thread = thread
+        self._net_state = NetworkState(NETWORK_LISTENING, address, f"http://{address}:{bound}", "")
+        self._net_next_check = time.monotonic() + self._network_retry
+        self._net_failure_pending = None
+        self._events.write("panel_baslatildi", kapi=bound, dinleyici=LISTENER_NETWORK)
+
+    def _prune_access(self) -> int:
+        """Artık izinli olmayan adreslerin oturumlarını ve bağlantılarını kapatır."""
+
+        def refused(client: str) -> bool:
+            listener = LISTENER_LOCAL if is_loopback_client(client) else LISTENER_NETWORK
+            return not self._decide(client, listener).allowed
+
+        try:
+            closed = self.sessions.remove_where(lambda session: refused(session.client))
+        except Exception:
+            closed = self.sessions.invalidate_all()
+        scope, allowlist, own = self._access()
+
+        def stale(entry: tuple[str, bool, str]) -> bool:
+            return not entry[1] and not decide_client(scope, allowlist, entry[0], own_address=own).allowed
+
+        self._close_connections(stale)
+        return closed
+
+    def apply_access_change(self) -> int:
+        """Kapsam / izin listesi / bağlanma adresi değişikliğini HEMEN uygular.
+
+        Ağ dinleyicisini yeni ayara göre açar ya da kapatır, artık izinli
+        olmayan adreslerin oturumlarını ve açık bağlantılarını kapatır; kapatılan
+        oturum sayısını döndürür. İstisna fırlatmaz. Çağrılmasa da yerel
+        dinleyicinin döngüsü aynı işi en geç ~0,2 sn içinde yapar.
+        """
+        try:
+            with self._net_lock:
+                self._access_seen = self._access()
+                self._sync_network(force=True)
+                return self._prune_access()
+        except Exception as exc:
+            self._events.log("panel_isleyici_hatasi", "kritik", hata=type(exc).__name__)
+            return 0
+
+    def retry_network(self) -> NetworkState:
+        """Ağ dinleyicisini beklemeden yeniden dener (yerel yönetici düğmesi)."""
+        try:
+            self._sync_network(force=True)
+        except Exception:
+            pass
+        return self._net_state
+
+    def _maintain(self) -> None:
+        """Yerel dinleyicinin döngüsünden (~0,2 sn'de bir) çağrılan bakım adımı."""
+        try:
+            access = self._access()
+            if access != self._access_seen:
+                self.apply_access_change()
+            else:
+                self._sync_network()
+        except Exception as exc:
+            self._events.log("panel_isleyici_hatasi", "kritik", hata=type(exc).__name__)
+
+    # --- yerel görünürlük (K8) ------------------------------------------------
+
+    @staticmethod
+    def _now_text() -> str:
+        return datetime.now().astimezone().isoformat(timespec="seconds")
+
+    def _note_remote_login(self, client: str) -> None:
+        event = RemoteEvent(client, "giris", self._now_text())
+        with self._state_lock:
+            self._last_remote_login = event
+            if client not in self._announced:
+                if len(self._announced) >= MAX_ANNOUNCED_CLIENTS:
+                    self._announced.clear()
+                self._announced.add(client)
+                self._remote_login_pending.append(event)
+
+    def _note_remote_action(self, client: str, what: str, ok: bool) -> None:
+        event = RemoteEvent(client, what, self._now_text(), bool(ok))
+        with self._state_lock:
+            self._last_remote_action = event
 
     # --- işleyicinin kullandığı küçük durum ---------------------------------
 
@@ -1439,23 +2134,94 @@ def _raw_request(port: int, host_header: str, timeout: float = 5.0) -> bytes:
         return b"".join(chunks)
 
 
+_SELF_TEST_LAN = "192.168.1.10"
+_SELF_TEST_ALLOWED_PEER = "192.168.1.25"
+_SELF_TEST_OTHER_PEER = "192.168.1.26"
+# Belgelerde örnek olarak ayrılmış genel adres (TEST-NET-3); hiçbir cihaza ait değildir.
+_SELF_TEST_PUBLIC_PEER = "203.0.113.7"
+
+
+def _self_test_network(
+    server: "PanelServer", repository: RemoteAccessRepository, peer: list[str]
+) -> str | None:
+    """Öz-testin ağ kipi yarısı: kabul kararını GERİ DÖNGÜDE, enjekte karşı adresle sınar.
+
+    Ağ dinleyicisi sınama kancasıyla 127.0.0.1'in boş bir kapısında açılır
+    (127.0.0.1 dışında hiçbir adres dinlenmez); bağlantının "karşı adresi"
+    ``peer[0]`` olarak bildirilir. Sorun yoksa ``None``, varsa kısa açıklama.
+    """
+
+    def answer(peer_address: str) -> bytes:
+        state = server.network_state
+        if not state.listening or not state.url:
+            return b""
+        port = int(state.url.rsplit(":", 1)[1])
+        peer[0] = peer_address
+        try:
+            return _raw_request(port, f"{_SELF_TEST_LAN}:{port}")
+        except OSError:
+            # Kabul edilmeyen bağlantı yanıtsız kapatılır (sıfırlama dâhil).
+            return b""
+
+    def accepted(peer_address: str) -> bool:
+        return answer(peer_address).startswith(b"HTTP/1.0 200 ")
+
+    repository.configure_network(
+        SCOPE_NETWORK, bind_address=_SELF_TEST_LAN, consent_version=RISK_TEXT_VERSION
+    )
+    server.apply_access_change()
+    if not server.network_state.listening:
+        return "Ağ dinleyicisi açılmadı."
+    if not accepted(_SELF_TEST_ALLOWED_PEER):
+        return "Yerel ağ kipinde okul ağındaki adres kabul edilmedi."
+    if accepted(_SELF_TEST_PUBLIC_PEER):
+        return "Yerel ağ kipinde okul ağı dışındaki adres reddedilmedi."
+    repository.configure_network(SCOPE_LIST, allowlist=(_SELF_TEST_ALLOWED_PEER,))
+    server.apply_access_change()
+    if not accepted(_SELF_TEST_ALLOWED_PEER):
+        return "Liste kipinde listedeki adres kabul edilmedi."
+    if accepted(_SELF_TEST_OTHER_PEER):
+        return "Liste kipinde liste dışındaki adres reddedilmedi."
+    if accepted(_SELF_TEST_PUBLIC_PEER):
+        return "Liste kipinde okul ağı dışındaki adres reddedilmedi."
+    repository.configure_network(SCOPE_LOCAL)
+    server.apply_access_change()
+    if server.network_state.listening:
+        return "Kapsam yalnız bu bilgisayara dönünce ağ dinleyicisi kapanmadı."
+    return None
+
+
 def self_test() -> tuple[bool, str]:
     """Paketli uygulamada sunucunun gerçekten çalıştığını sınar (``--panel-kontrol``).
 
     Geçici veri diziniyle 127.0.0.1 üzerinde boş bir kapıda sunucu açar; gerçek
-    geri döngü isteğiyle ``/giris`` için 200, yanlış ``Host`` için 421 bekler ve
-    durdurduktan sonra kapının kapandığını doğrular. İstisna fırlatmaz.
+    geri döngü isteğiyle ``/giris`` için 200, yanlış ``Host`` için 421 bekler,
+    ağ kipindeki kabul kararını (yerel ağ / liste / ağ dışı) enjekte karşı
+    adresle yine geri döngüde sınar ve durdurduktan sonra kapının kapandığını
+    doğrular. 127.0.0.1 dışında hiçbir adres dinlenmez. İstisna fırlatmaz.
     """
     logger = logging.Logger("okul-zili-panel-kontrol")
     logger.addHandler(logging.NullHandler())
     server: PanelServer | None = None
+    peer = [_SELF_TEST_ALLOWED_PEER]
     try:
         with tempfile.TemporaryDirectory(prefix="okul-zili-panel-") as directory:
             repository = RemoteAccessRepository.for_data_dir(Path(directory))
             repository.set_password(generate_password())
             repository.set_enabled(True)
             # Oturum açılmadığı için hizmet katmanı hiç çağrılmaz.
-            server = PanelServer(None, repository, logger, port=0)
+            server = PanelServer(
+                None,
+                repository,
+                logger,
+                port=0,
+                network_bind=lambda address, port: (LOOPBACK_HOST, 0),
+                peer_resolver=lambda address, listener: (
+                    peer[0] if listener == LISTENER_NETWORK else str(address[0])
+                ),
+                address_lister=lambda: (_SELF_TEST_LAN,),
+                network_retry_seconds=0.0,
+            )
             if not server.start():
                 return False, f"Panel başlatılamadı: {server.last_error}"
             address = server.address
@@ -1468,11 +2234,14 @@ def self_test() -> tuple[bool, str]:
             bad = _raw_request(port, f"saldirgan.example:{port}")
             if not bad.startswith(b"HTTP/1.0 421 "):
                 return False, "Yanlış Host başlığı reddedilmedi."
+            network_problem = _self_test_network(server, repository, peer)
+            if network_problem is not None:
+                return False, f"Ağ kipi öz-testi başarısız: {network_problem}"
             server.stop()
             try:
                 _loopback_connect(port, 1.0).close()
             except OSError:
-                return True, f"Panel öz-testi başarılı (127.0.0.1:{port})."
+                return True, f"Panel öz-testi başarılı (127.0.0.1:{port}; ağ kipi kabul kararı dâhil)."
             return False, "Panel durdurulduktan sonra kapı açık kaldı."
     except Exception as exc:
         return False, f"Panel öz-testi başarısız ({type(exc).__name__})."

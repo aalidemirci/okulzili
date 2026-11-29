@@ -16,8 +16,10 @@ from okul_zili.calendar_engine import CalendarEngine
 from okul_zili.defaults import DEFAULT_SOUNDS, default_config
 from okul_zili.domain import DateRule, EventSpec, EventType, ExceptionKind
 from okul_zili.scheduler import BellScheduler, FakeClock, RunState, SchedulerNotice
+from okul_zili import services
 from okul_zili.services import (
     CONFIRM_SOUNDS,
+    GATE_MESSAGES,
     DRILL_SOUNDS,
     LOCAL_ORIGIN,
     SAFE_SOUNDS,
@@ -363,7 +365,10 @@ class BusyTests(ServiceTestCase):
         worker.start()
         self.addCleanup(worker.join, WAIT)
         self.assertTrue(self.backend.started.wait(WAIT))
-        self.assertEqual("mesgul", self.service.ring(remote(), "ogretmen").code)
+        # Kimliği bilinmeyen yayın ihtiyaten korunur: panel "korunan yayın" gerekçesini,
+        # zil bilgisayarı olağan "meşgul" yanıtını alır (K10).
+        self.assertEqual("kapi_korunan_yayin", self.service.ring(remote(), "ogretmen").code)
+        self.assertEqual("mesgul", self.service.ring(local(), "ogretmen").code)
         self.assertEqual(0, self.music_stops)
         self.backend.release.set()
         worker.join(WAIT)
@@ -645,6 +650,261 @@ class AuditTests(ServiceTestCase):
         self.assertEqual(["uyarı"], [notice.level for notice in self.notices])
 
 
+class BroadcastGateTests(ServiceTestCase):
+    """K10 yayın kapısı: yalnız yerel OLMAYAN kaynak için; yerel pencere etkilenmez."""
+
+    def _today(self):
+        events = sorted(
+            self.scheduler.events_for(MONDAY_MORNING.date()), key=lambda item: item.scheduled_at
+        )
+        self.assertTrue(events)
+        return events
+
+    def assert_gated(self, code: str, *, idle: bool = True) -> None:
+        before = list(self.backend.played())
+        result = self.service.ring(remote(), "ogretmen")
+        self.assertFalse(result.ok)
+        self.assertEqual(code, result.code)
+        self.assertEqual(GATE_MESSAGES[code], result.message)
+        if idle:
+            self.assertTrue(self.service.wait_idle(WAIT))
+        self.assertEqual(before, self.backend.played())
+        snapshot = self.service.status()
+        self.assertFalse(snapshot.ring_allowed)
+        self.assertEqual(code, snapshot.ring_blocked_code)
+        self.assertEqual(
+            {"allowed": False, "code": code, "reason": GATE_MESSAGES[code]},
+            snapshot.to_dict()["ring"],
+        )
+
+    def assert_open(self) -> None:
+        self.assertTrue(self.service.status().ring_allowed)
+        self.assertIsNone(self.service.status().ring_blocked_code)
+        result = self.ring_and_wait(remote(), "ogretmen")
+        self.assertEqual("tamam", result.code, result.message)
+
+    def test_messages_are_turkish_and_cover_every_gate_code(self) -> None:
+        codes = {
+            value for name, value in vars(services).items() if name.startswith("CODE_GATE_")
+        }
+        self.assertEqual(4, len(codes))
+        self.assertEqual(codes, set(GATE_MESSAGES))
+        for message in GATE_MESSAGES.values():
+            self.assertIn("panelden zil çalınamaz", message)
+
+    def test_school_hours_window_is_sixty_minutes_around_todays_events(self) -> None:
+        events = self._today()
+        first, last = events[0].scheduled_at, events[-1].scheduled_at
+        self.assertEqual(60, services.SCHOOL_HOURS_MARGIN_MINUTES)
+        table = (
+            (first - timedelta(minutes=61), False),
+            (first - timedelta(minutes=60), True),
+            (first + timedelta(minutes=5, seconds=30), True),
+            (last + timedelta(minutes=60), True),
+            (last + timedelta(minutes=60, seconds=1), False),
+            (datetime.combine(first.date(), time(3, 0)), False),
+            (datetime.combine(first.date(), time(23, 30)), False),
+        )
+        for moment, allowed in table:
+            with self.subTest(saat=moment.isoformat()):
+                self.clock.set(moment)
+                if allowed:
+                    self.assert_open()
+                else:
+                    self.assert_gated("kapi_saat_disi")
+                    # Zil bilgisayarının kendisi her saatte çalabilir.
+                    self.assertEqual("tamam", self.ring_and_wait(local("nobetci"), "ogretmen").code)
+
+    def test_day_without_events_is_outside_school_hours_all_day(self) -> None:
+        sunday = MONDAY_MORNING.date() - timedelta(days=1)
+        self.assertEqual((), tuple(self.scheduler.events_for(sunday)))
+        for hour in (0, 9, 12, 23):
+            with self.subTest(saat=hour):
+                self.clock.set(datetime.combine(sunday, time(hour, 15)))
+                self.assert_gated("kapi_saat_disi")
+        self.assertEqual("tamam", self.ring_and_wait(local(), "ogretmen").code)
+
+    def test_muted_day_blocks_panel_ring_and_panel_cannot_lift_a_local_mute(self) -> None:
+        self.assertEqual("tamam", self.service.set_muted_today(local(), True).code)
+        self.assert_gated("kapi_sessiz")
+        # Durum ve "sesi durdur" panelden açık kalır.
+        snapshot = self.service.status()
+        self.assertTrue(snapshot.muted_today)
+        self.assertFalse(snapshot.unmute_allowed)
+        self.assertFalse(snapshot.to_dict()["unmute_allowed"])
+        self.assertEqual("calan_yok", self.service.stop_audio(remote()).code)
+        self.assertEqual("tamam", self.ring_and_wait(local("nobetci"), "ogretmen").code)
+        # Kapı iki istekle aşılamaz: zil bilgisayarının açtığı sessize almayı panel kaldıramaz.
+        before = list(self.backend.played())
+        refused = self.service.set_muted_today(remote(), False)
+        self.assertEqual(("reddedildi", False), (refused.code, refused.ok))
+        self.assertEqual(services.UNMUTE_REFUSED_MESSAGE, refused.message)
+        self.assertIn("zil bilgisayarı", refused.message)
+        self.assertTrue(self.scheduler.is_muted())
+        self.assert_gated("kapi_sessiz")
+        self.assertEqual(before, self.backend.played())
+        # Panelin yinelenen "aç" isteği sahipliği değiştirmez.
+        self.assertEqual("tamam", self.service.set_muted_today(remote(), True).code)
+        self.assertEqual("reddedildi", self.service.set_muted_today(remote(), False).code)
+        # Zil bilgisayarı kaldırınca panel yeniden çalabilir.
+        self.assertEqual("tamam", self.service.set_muted_today(local(), False).code)
+        self.assertTrue(self.service.status().unmute_allowed)
+        self.assert_open()
+
+    def test_panel_can_undo_only_its_own_mute(self) -> None:
+        self.assertEqual("tamam", self.service.set_muted_today(remote(), True).code)
+        self.assertTrue(self.service.status().unmute_allowed)
+        self.assert_gated("kapi_sessiz")
+        self.assertEqual("tamam", self.service.set_muted_today(remote(), False).code)
+        self.assert_open()
+        # Panel açtı, zil bilgisayarı kaldırıp yeniden açtı: artık zil bilgisayarınındır.
+        self.assertEqual("tamam", self.service.set_muted_today(remote(), True).code)
+        self.assertEqual("tamam", self.service.set_muted_today(local(), False).code)
+        self.assertEqual("tamam", self.service.set_muted_today(local(), True).code)
+        self.assertFalse(self.service.status().unmute_allowed)
+        self.assertEqual("reddedildi", self.service.set_muted_today(remote(), False).code)
+        # Sessiz değilken panelin "kaldır" isteği zararsızdır (hedef durumlu).
+        self.assertEqual("tamam", self.service.set_muted_today(local(), False).code)
+        self.assertEqual("tamam", self.service.set_muted_today(remote(), False).code)
+
+    def test_local_mute_racing_a_remote_unmute_is_never_lifted(self) -> None:
+        """Uzak "kaldır" denetimi geçtikten sonra araya giren yerel sessize alma silinmez."""
+        original = self.scheduler.set_muted_today
+        local_results: list[ServiceResult] = []
+        racer: list[threading.Thread] = []
+
+        def hooked(muted: bool, now: datetime | None = None) -> bool:
+            if not racer and muted is False:
+                # Uzak istek denetimi geçti; tam bu anda zil bilgisayarındaki
+                # yönetici "Bugün zil çalma"ya basar.
+                thread = threading.Thread(
+                    target=lambda: local_results.append(self.service.set_muted_today(local(), True)),
+                    daemon=True,
+                )
+                racer.append(thread)
+                thread.start()
+                thread.join(0.2)
+                # Yerel istek, uzak işlem bitene kadar bekler (aynı kilit).
+                self.assertTrue(thread.is_alive())
+            return original(muted, now)
+
+        self.scheduler.set_muted_today = hooked  # type: ignore[method-assign]
+        result = self.service.set_muted_today(remote(), False)
+        racer[0].join(WAIT)
+        self.assertFalse(racer[0].is_alive())
+        self.assertEqual("tamam", result.code)
+        self.assertIn("zaten sessize alınmamış", result.message)
+        self.assertEqual(["tamam"], [item.code for item in local_results])
+        self.assertTrue(self.scheduler.is_muted())
+        snapshot = self.service.status()
+        self.assertFalse(snapshot.unmute_allowed)
+        self.assertEqual("kapi_sessiz", snapshot.ring_blocked_code)
+        self.assertEqual("reddedildi", self.service.set_muted_today(remote(), False).code)
+
+    def _plan_exam(self, start: time, end: time) -> None:
+        day = MONDAY_MORNING.date()
+        rule = DateRule(
+            "Ortak sınav",
+            ExceptionKind.EXAM,
+            day,
+            day,
+            (
+                EventSpec(time(9, 55), EventType.ANNOUNCEMENT, "Sınav — yerlerinizi alınız", "sinav_hazirlik"),
+                EventSpec(start, EventType.ANNOUNCEMENT, "Sınav başladı", "sinav_basladi"),
+                EventSpec(end, EventType.ANNOUNCEMENT, "Sınav süresi bitti", "sinav_bitti"),
+            ),
+        )
+        self.config = replace(self.config, date_rules=[rule])
+        self.scheduler.update_config(self.config, CalendarEngine(self.config))
+
+    def test_exam_window_blocks_panel_ring_until_the_end_announcement(self) -> None:
+        self._plan_exam(time(10, 0), time(10, 40))
+        day = MONDAY_MORNING.date()
+        table = (
+            (time(9, 54, 59), None),
+            (time(9, 55), "kapi_sinav"),
+            (time(10, 20), "kapi_sinav"),
+            (time(10, 40), "kapi_sinav"),
+            (time(10, 40, 1), None),
+        )
+        for moment, code in table:
+            with self.subTest(saat=moment.isoformat()):
+                self.clock.set(datetime.combine(day, moment))
+                if code is None:
+                    self.assert_open()
+                else:
+                    self.assert_gated(code)
+                    self.assertEqual("tamam", self.ring_and_wait(local(), "ogretmen").code)
+
+    def test_deferred_end_announcement_keeps_the_exam_window_closed(self) -> None:
+        self._plan_exam(time(10, 0), time(10, 40))
+        day = MONDAY_MORNING.date()
+        self.clock.set(datetime.combine(day, time(10, 35)))
+        # Bitiş anonsu panelden iki kez (toplam 10 dk) ertelenir: yeni saat 10:50.
+        for expected in ("10:45", "10:50"):
+            result = self.service.defer_next(remote(), 5)
+            self.assertEqual("tamam", result.code, result.message)
+            self.assertIn(expected, result.message)
+        for moment, code in (
+            (time(10, 44), "kapi_sinav"),
+            (time(10, 50), "kapi_sinav"),
+            (time(10, 50, 1), None),
+        ):
+            with self.subTest(saat=moment.isoformat()):
+                self.clock.set(datetime.combine(day, moment))
+                if code is None:
+                    self.assert_open()
+                else:
+                    self.assert_gated(code)
+
+    def test_protected_broadcast_blocks_panel_ring_with_its_own_reason(self) -> None:
+        self.start_held(local(), "saygi_ti", confirmed=True)
+        self.assert_gated("kapi_korunan_yayin", idle=False)
+        # "Sesi durdur" mevcut koruma kurallarıyla çalışır: panelden onay ister.
+        self.assertEqual("onay_gerekli", self.service.stop_audio(remote()).code)
+        self.assertEqual("tamam", self.service.stop_audio(local(), confirmed=True).code)
+        self.assertTrue(self.service.wait_idle(WAIT))
+        self.assert_open()
+
+    def test_ordinary_bell_playing_is_busy_not_gated(self) -> None:
+        self.start_held(local(), "ogretmen")
+        self.assertTrue(self.service.status().ring_allowed)
+        self.assertEqual("mesgul", self.service.ring(remote(), "teneffus").code)
+
+    def test_sound_policy_refusals_take_precedence_over_the_gate(self) -> None:
+        self.assertEqual("tamam", self.service.set_muted_today(local(), True).code)
+        self.assertEqual("reddedildi", self.service.ring(remote(), "tatbikat_deprem").code)
+        self.assertEqual("bilinmeyen_ses", self.service.ring(remote(), "yok").code)
+        self.assertEqual("yetki_yok", self.service.ring(remote("goruntuleme"), "ogretmen").code)
+
+    def test_gated_request_is_audited_and_does_not_disturb_the_local_window(self) -> None:
+        self.clock.set(datetime.combine(MONDAY_MORNING.date(), time(23, 30)))
+        self.assert_gated("kapi_saat_disi")
+        self.assertEqual([], self.notices)
+        self.assertEqual(0, self.music_stops)
+        record = self.records("eylem")[-1]
+        self.assertEqual(
+            ("zil_cal", "kapi_saat_disi", "127.0.0.1", "uyarı"),
+            (record["eylem"], record["sonuc"], record["kaynak"], record["seviye"]),
+        )
+
+    def test_network_origin_is_gated_like_the_loopback_panel(self) -> None:
+        self.clock.set(datetime.combine(MONDAY_MORNING.date(), time(23, 30)))
+        actor = Actor(role="nobetci", label="panel", origin="192.168.1.25")
+        self.assertEqual("kapi_saat_disi", self.service.ring(actor, "ogretmen").code)
+
+    def test_unreadable_schedule_keeps_the_gate_closed(self) -> None:
+        def broken(day):
+            raise RuntimeError("takvim okunamadı")
+
+        self.scheduler.events_for = broken  # type: ignore[method-assign]
+        result = self.service.ring(remote(), "ogretmen")
+        self.assertEqual("kapi_saat_disi", result.code)
+        self.assertEqual("kapi_saat_disi", self.service._ring_gate()[0])  # type: ignore[index]
+        self.assertTrue(self.service.wait_idle(WAIT))
+        self.assertEqual([], self.backend.played())
+
+
 class StatusTests(ServiceTestCase):
     def test_snapshot_is_json_serialisable_and_complete(self) -> None:
         snapshot = self.service.status()
@@ -663,6 +923,7 @@ class StatusTests(ServiceTestCase):
         self.assertFalse(payload["paused"])
         self.assertEqual({"remaining_count": 3, "remaining_minutes": 30}, payload["deferral"])
         self.assertEqual([], payload["notices"])
+        self.assertEqual({"allowed": True, "code": None, "reason": None}, payload["ring"])
 
     def test_snapshot_shows_what_is_playing_and_recent_notices(self) -> None:
         self.start_held(remote(), "ogretmen")

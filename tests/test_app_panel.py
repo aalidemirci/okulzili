@@ -621,18 +621,41 @@ class AppWiringTests(unittest.TestCase):
         guard = ast.unparse(first.test)  # type: ignore[attr-defined]
         self.assertEqual("not self._require_permission('yapilandir')", guard)
         self.assertIsInstance(first.body[0], ast.Return)  # type: ignore[attr-defined]
-        # Panel ayarını değiştiren denetleyici yöntemleri app.py'de başka hiçbir yerden çağrılmaz.
+        # Panel ayarını değiştiren denetleyici yöntemleri app.py'de başka hiçbir yerden
+        # çağrılmaz. Tek istisna (K8): ana penceredeki tek tıkla "Paneli kapat" —
+        # yalnız KAPATIR (sabit False) ve o da yönetici yetkisiyle korunur.
+        close = _method(self.tree, "OkulZiliApp", "_close_panel_now")
+        close_calls = {id(node) for node in ast.walk(close)}
+        setters = {
+            "set_enabled", "set_port", "set_scope", "set_allowlist", "set_bind_address",
+            "record_consent", "configure_network", "firewall_install", "firewall_remove",
+        }
+        allowed = 0
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                self.assertFalse(
-                    node.func.attr in {"set_password", "clear_password"}
-                    or (
-                        node.func.attr in {"set_enabled", "set_port"}
-                        and isinstance(node.func.value, ast.Attribute)
-                        and node.func.value.attr == "panel"
-                    ),
-                    f"app.py panel ayarını doğrudan değiştiriyor (satır {node.lineno})",
+                direct = node.func.attr in {"set_password", "clear_password"} or (
+                    node.func.attr in setters
+                    and isinstance(node.func.value, ast.Attribute)
+                    and node.func.value.attr == "panel"
                 )
+                if direct and id(node) in close_calls and node.func.attr == "set_enabled":
+                    self.assertEqual(1, len(node.args))
+                    self.assertIsInstance(node.args[0], ast.Constant)
+                    self.assertIs(False, node.args[0].value)  # type: ignore[attr-defined]
+                    allowed += 1
+                    continue
+                self.assertFalse(direct, f"app.py panel ayarını doğrudan değiştiriyor (satır {node.lineno})")
+        self.assertEqual(1, allowed)
+        # Ayar değiştiren ana pencere düğmeleri de ilk deyimde yönetici yetkisini doğrular.
+        for name in ("_close_panel_now", "_close_panel_sessions", "_export_audit_trail"):
+            guard_node = _method(self.tree, "OkulZiliApp", name).body[1]
+            self.assertIsInstance(guard_node, ast.If, name)
+            self.assertEqual(
+                "not self._require_permission('yapilandir')",
+                ast.unparse(guard_node.test),  # type: ignore[attr-defined]
+                name,
+            )
+            self.assertIsInstance(guard_node.body[0], ast.Return, name)  # type: ignore[attr-defined]
 
     def test_panel_starts_at_startup_and_stops_on_every_exit_path(self) -> None:
         init_calls = _self_calls(_method(self.tree, "OkulZiliApp", "__init__"))
@@ -654,7 +677,12 @@ class AppWiringTests(unittest.TestCase):
             self.assertTrue(any(isinstance(node, ast.Try) for node in function.body), name)
 
     def test_badge_preflight_and_alarm_are_wired(self) -> None:
-        self.assertIn("Yerel panel AÇIK", ast.unparse(_method(self.tree, "OkulZiliApp", "_render_panel_badge")))
+        # Rozet metni kapsama göre panel_control.badge_text'ten gelir (K8).
+        badge = ast.unparse(_method(self.tree, "OkulZiliApp", "_render_panel_badge"))
+        self.assertIn("badge_text(state)", badge)
+        self.assertIn("panel_address(state)", badge)
+        self.assertIn("format_remote_action(self.audit.last_remote_action())", badge)
+        self.assertIn("self.panel_strip.pack", badge)
         dashboard = _self_calls(_method(self.tree, "OkulZiliApp", "_refresh_dashboard"))
         self.assertIn("self._render_panel_badge", dashboard)
         self.assertIn("self._poll_panel_alarm", dashboard)
@@ -662,9 +690,9 @@ class AppWiringTests(unittest.TestCase):
         self.assertIn("panel_check(self.panel.state())", preflight)
         alarm = ast.unparse(_method(self.tree, "OkulZiliApp", "_poll_panel_alarm"))
         self.assertIn("'kritik'", alarm)
-        self.assertIn("GLOBAL_ALARM_MESSAGE", alarm)
-        self.assertIn("CLIENT_ALARM_MESSAGE", alarm)
-        self.assertIn("SUSTAINED_ALARM_MESSAGE", alarm)
+        # İleti türe göre tek sözlükten seçilir (ağ kilidi / tek cihazın kilidi ayrıdır).
+        self.assertIn("ALARM_MESSAGES.get(kind, CLIENT_ALARM_MESSAGE)", alarm)
+        self.assertIn("ALARM_SUSTAINED_CLIENT", alarm)
         self.assertIn("ALARM_SUSTAINED", alarm)
         self.assertIn("self.panel.take_alarm_kind()", alarm)
         self.assertIn("panel_giris_uyarisi", alarm)
@@ -673,6 +701,61 @@ class AppWiringTests(unittest.TestCase):
         self.assertIn("Giriş kilidini sıfırla", dialogs)
         management = ast.unparse(_method(self.tree, "OkulZiliApp", "_open_management_center"))
         self.assertIn("self._open_panel_settings", management)
+        self.assertIn("self._export_audit_trail", management)
+        self.assertIn("Denetim izini dışa aktar", management)
+
+    def test_phase_11_visibility_audit_and_firewall_are_wired(self) -> None:
+        # K8: ilk uzak giriş ve ağ dinleyicisi arızası aynı izleme turunda bildirilir.
+        alarm = _self_calls(_method(self.tree, "OkulZiliApp", "_poll_panel_alarm"))
+        self.assertIn("self._poll_panel_visibility", alarm)
+        visibility = ast.unparse(_method(self.tree, "OkulZiliApp", "_poll_panel_visibility"))
+        self.assertIn("self.panel.take_remote_login()", visibility)
+        self.assertIn("remote_login_message(event)", visibility)
+        self.assertIn("self.tray.notify", visibility)
+        self.assertIn("self.panel.take_network_failure()", visibility)
+        self.assertIn("'kritik'", visibility)
+        # K8: tek tıkla kapatma ve oturumları kapatma düğmeleri şeritte.
+        build = ast.unparse(_method(self.tree, "OkulZiliApp", "_build_ui"))
+        for needle in ("self._close_panel_now", "self._close_panel_sessions", "self._copy_panel_address", "Paneli kapat", "Oturumları kapat"):
+            self.assertIn(needle, build)
+        self.assertIn("self.panel.close_all_sessions()", ast.unparse(_method(self.tree, "OkulZiliApp", "_close_panel_sessions")))
+        # K9: denetim izi günlükçü kurulduktan SONRA bağlanır; dışa aktarım maskeli yoldan.
+        init = _method(self.tree, "OkulZiliApp", "__init__")
+        order = [
+            ast.unparse(node.func)
+            for node in ast.walk(init)
+            if isinstance(node, ast.Call)
+            and ast.unparse(node.func) in ("configure_logging", "AuditTrail", "attach_audit_trail")
+        ]
+        self.assertEqual({"configure_logging", "AuditTrail", "attach_audit_trail"}, set(order))
+        lines = {
+            ast.unparse(node.func): node.lineno
+            for node in ast.walk(init)
+            if isinstance(node, ast.Call)
+            and ast.unparse(node.func) in ("configure_logging", "attach_audit_trail")
+        }
+        self.assertLess(lines["configure_logging"], lines["attach_audit_trail"])
+        export = ast.unparse(_method(self.tree, "OkulZiliApp", "_export_audit_trail"))
+        self.assertIn("self.audit.export(", export)
+        self.assertIn("panel_denetim_izi_aktarildi", export)
+        # K7: sistem kontrolü satırı ve komut satırı bayrakları.
+        preflight = ast.unparse(_method(self.tree, "OkulZiliApp", "_run_preflight_checks"))
+        self.assertIn("*self._firewall_checks()", preflight)
+        checks = ast.unparse(_method(self.tree, "OkulZiliApp", "_firewall_checks"))
+        self.assertIn("self.panel.firewall_relevant()", checks)
+        close = ast.unparse(_method(self.tree, "OkulZiliApp", "_close_panel_now"))
+        self.assertIn("self.panel.firewall_view(cached_only=True)", close)
+        self.assertNotIn("self.panel.firewall_view()", close)
+        self.assertIn("translate=audit_export_row", export)
+        # Arka plan sorgusu bitince rozet ve sistem kontrolü arayüz iş parçacığında yenilenir.
+        source = APP.read_text(encoding="utf-8")
+        self.assertIn("self.panel.on_firewall_change = lambda: self._post_to_ui(self._panel_firewall_changed)", source)
+        # Arayüz iş parçacığında alt süreç açılmaz: yalnız önbellekteki sonuç.
+        self.assertIn("firewall_check(self.panel.firewall_view(cached_only=True))", checks)
+        main = next(node for node in self.tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+        first = ast.unparse(main.body[0])
+        self.assertEqual("firewall_exit = firewall_cli(sys.argv)", first)
+        self.assertEqual("firewall_exit is not None", ast.unparse(main.body[1].test))  # type: ignore[attr-defined]
 
     def test_local_pin_predicate_checks_configured_roles(self) -> None:
         predicate = ast.unparse(_method(self.tree, "OkulZiliApp", "_is_local_pin"))

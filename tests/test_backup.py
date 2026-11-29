@@ -11,6 +11,7 @@ import zipfile
 
 from unittest import mock
 
+from okul_zili.audit_trail import FILE_NAME as AUDIT_TRAIL_FILE_NAME, AuditTrail
 from okul_zili.backup import BackupError, export_bundle, import_bundle
 from okul_zili.defaults import default_config
 from okul_zili.remote_access import FILE_NAME as REMOTE_ACCESS_FILE_NAME
@@ -271,6 +272,163 @@ class PanelSettingsExclusionTests(unittest.TestCase):
                 import_bundle(crafted, self.target_dir)
         self.assertEqual(self.PANEL_BYTES, panel.read_bytes())
         self.assertEqual(b"ESKI", (self.target_dir / "takma-ad.dat").read_bytes())
+
+
+class AuditTrailExclusionTests(PanelSettingsExclusionTests):
+    """Faz 11.6: ``denetim-izi.jsonl`` ve kuşakları yedeğe girmez, geri yüklemeyle değişmez.
+
+    Panel ayar dosyası sınamaları bu sınıfta da koşar: denetim izi koruması
+    eklenirken öncekinin gevşemediği böylece görülür.
+    """
+
+    TRAIL_BYTES = b'{"zaman":"2026-11-28T10:00:00+03:00","olay":"eylem","aktor":"bu-okulun-denetim-kaydi"}\n'
+
+    def trail_files(self, directory: Path) -> list[Path]:
+        return [
+            directory / AUDIT_TRAIL_FILE_NAME,
+            directory / (AUDIT_TRAIL_FILE_NAME + ".1"),
+            directory / (AUDIT_TRAIL_FILE_NAME + ".2"),
+        ]
+
+    def write_trail(self, directory: Path) -> list[Path]:
+        directory.mkdir(parents=True, exist_ok=True)
+        paths = self.trail_files(directory)
+        for path in paths:
+            path.write_bytes(self.TRAIL_BYTES)
+        return paths
+
+    def test_file_name_matches_audit_trail_module(self) -> None:
+        self.assertEqual("denetim-izi.jsonl", AUDIT_TRAIL_FILE_NAME)
+        self.assertEqual(AUDIT_TRAIL_FILE_NAME, AuditTrail(self.source_dir).path.name)
+        self.assertEqual(self.source_dir, AuditTrail(self.source_dir).path.parent)
+
+    def test_export_never_contains_audit_trail(self) -> None:
+        paths = self.write_trail(self.source_dir)
+        export_bundle(self.config, self.source_dir, self.bundle)
+        with zipfile.ZipFile(self.bundle, "r") as archive:
+            names = archive.namelist()
+            manifest = json.loads(archive.read("manifest.json"))
+            payload = b"".join(archive.read(name) for name in names)
+        self.assertFalse([name for name in names if "denetim-izi" in name.casefold()])
+        self.assertFalse([name for name in manifest["files"] if "denetim-izi" in name.casefold()])
+        self.assertNotIn(b"bu-okulun-denetim-kaydi", payload)
+        for path in paths:
+            self.assertEqual(self.TRAIL_BYTES, path.read_bytes())
+
+    def test_export_skips_audit_trail_even_if_listed_as_sound(self) -> None:
+        self.write_trail(self.source_dir)
+        for spelling in (
+            AUDIT_TRAIL_FILE_NAME,
+            "DENETIM-IZI.JSONL",
+            ".\\denetim-izi.jsonl",
+            "sesler/../denetim-izi.jsonl",
+            "denetim-izi.jsonl.",
+            "denetim-izi.jsonl ",
+            "denetim-izi.jsonl.1",
+            "denetim-izi.jsonl.2",
+        ):
+            with self.subTest(spelling=spelling):
+                sounds = dict(self.config.sounds)
+                sounds["ogretmen"] = spelling
+                config = dataclasses.replace(self.config, sounds=sounds)
+                export_bundle(config, self.source_dir, self.bundle)
+                with zipfile.ZipFile(self.bundle, "r") as archive:
+                    names = archive.namelist()
+                    payload = b"".join(archive.read(name) for name in names if name != "ayarlar.json")
+                self.assertFalse([name for name in names if "denetim-izi" in name.casefold()])
+                self.assertNotIn(b"bu-okulun-denetim-kaydi", payload)
+
+    def test_export_skips_alias_that_resolves_to_audit_trail(self) -> None:
+        self.write_trail(self.source_dir)
+        (self.source_dir / "takma-ad.wav").write_bytes(b"TAKMA-AD-ICERIGI")
+        sounds = dict(self.config.sounds)
+        sounds["ogretmen"] = "takma-ad.wav"
+        config = dataclasses.replace(self.config, sounds=sounds)
+        real_samefile = Path.samefile
+
+        def fake_samefile(first: Path, other: object) -> bool:
+            if first.name == "takma-ad.wav":
+                return Path(str(other)).name == AUDIT_TRAIL_FILE_NAME + ".1"
+            return real_samefile(first, other)
+
+        with mock.patch.object(Path, "samefile", fake_samefile):
+            export_bundle(config, self.source_dir, self.bundle)
+        with zipfile.ZipFile(self.bundle, "r") as archive:
+            self.assertNotIn("dosyalar/takma-ad.wav", archive.namelist())
+
+    def test_import_does_not_create_or_change_audit_trail(self) -> None:
+        self.write_trail(self.source_dir)
+        export_bundle(self.config, self.source_dir, self.bundle)
+        import_bundle(self.bundle, self.target_dir)
+        self.assertFalse(
+            [item.name for item in self.target_dir.rglob("*") if "denetim-izi" in item.name.casefold()]
+        )
+        paths = self.write_trail(self.target_dir)
+        stamps = [path.stat().st_mtime_ns for path in paths]
+        import_bundle(self.bundle, self.target_dir)
+        for path, stamp in zip(paths, stamps):
+            self.assertEqual(self.TRAIL_BYTES, path.read_bytes())
+            self.assertEqual(stamp, path.stat().st_mtime_ns)
+
+    def test_crafted_bundle_cannot_plant_or_overwrite_audit_trail(self) -> None:
+        for name in (
+            "dosyalar/denetim-izi.jsonl",
+            "dosyalar/DENETIM-IZI.JSONL",
+            "dosyalar/Denetim-Izi.jsonl.",
+            "dosyalar/denetim-izi.jsonl ",
+            "dosyalar/denetim-izi.jsonl.1",
+            "dosyalar/denetim-izi.jsonl.2",
+            "dosyalar/denetim-izi.jsonl.abc.tmp",
+            "dosyalar/denetim-izi.jsonl/ic.wav",
+            "dosyalar/./denetim-izi.jsonl",
+            "dosyalar/sesler/denetim-izi.jsonl",
+            "denetim-izi.jsonl",
+        ):
+            for existing in (False, True):
+                with self.subTest(name=name, existing=existing):
+                    shutil.rmtree(self.target_dir, ignore_errors=True)
+                    self.target_dir.mkdir()
+                    paths = self.write_trail(self.target_dir) if existing else []
+                    crafted = self.crafted_bundle(name)
+                    committed: list[object] = []
+                    with self.assertRaises(BackupError) as caught:
+                        import_bundle(crafted, self.target_dir, commit=committed.append)
+                    self.assertIn("denetim izi", str(caught.exception))
+                    self.assertEqual([], committed)
+                    for path in paths:
+                        self.assertEqual(self.TRAIL_BYTES, path.read_bytes())
+                    if not existing:
+                        self.assertEqual([], list(self.target_dir.rglob("*")))
+                    # Reddedilen yedek hiçbir şeyi değiştirmez.
+                    self.assertFalse((self.target_dir / "sesler").exists())
+
+    def test_import_refuses_alias_that_resolves_to_audit_trail(self) -> None:
+        # Ad denetimini aşan bir yazım (ör. 8.3 kısa adı) döndürülmüş kuşağa
+        # çözülürse ikinci savunma katmanı geri yüklemeyi durdurur.
+        paths = self.write_trail(self.target_dir)
+        crafted = self.crafted_bundle("dosyalar/takma-ad.dat")
+        real_samefile = Path.samefile
+
+        def fake_samefile(first: Path, other: object) -> bool:
+            if first.name == "takma-ad.dat":
+                return Path(str(other)).name == AUDIT_TRAIL_FILE_NAME + ".2"
+            return real_samefile(first, other)
+
+        (self.target_dir / "takma-ad.dat").write_bytes(b"ESKI")
+        with mock.patch.object(Path, "samefile", fake_samefile):
+            with self.assertRaises(BackupError):
+                import_bundle(crafted, self.target_dir)
+        for path in paths:
+            self.assertEqual(self.TRAIL_BYTES, path.read_bytes())
+        self.assertEqual(b"ESKI", (self.target_dir / "takma-ad.dat").read_bytes())
+
+    def test_live_trail_survives_restore_and_keeps_recording(self) -> None:
+        export_bundle(self.config, self.source_dir, self.bundle)
+        trail = AuditTrail(self.target_dir)
+        self.assertTrue(trail.record("eylem", aktor="panel", kaynak="192.168.1.37", eylem="zil_cal", sonuc="tamam"))
+        import_bundle(self.bundle, self.target_dir)
+        self.assertTrue(trail.record("panel_cikis", kaynak="192.168.1.37"))
+        self.assertEqual(["eylem", "panel_cikis"], [item["olay"] for item in trail.read_recent()])
 
 
 if __name__ == "__main__":

@@ -132,6 +132,108 @@ class PanelCheckTests(unittest.TestCase):
     def test_preflight_module_does_not_import_the_server(self) -> None:
         source = (Path(__file__).resolve().parents[1] / "src" / "okul_zili" / "preflight.py").read_text(encoding="utf-8")
         self.assertNotIn("remote_panel", source)
+        # Ön kontrol güvenlik duvarını kendisi sorgulamaz/değiştirmez.
+        for forbidden in ("subprocess", "import firewall", "from .firewall", "from . import firewall"):
+            self.assertNotIn(forbidden, source)
+
+
+class FirewallCheckTests(unittest.TestCase):
+    """Faz 11 (K7): panelin güvenlik duvarı satırı."""
+
+    def _state(self, *, network: bool, port: int = 8765):
+        from okul_zili.panel_control import PanelState
+
+        scope = "yerel_ag" if network else "bu_bilgisayar"
+        return PanelState(
+            "calisiyor", "iyi", True, enabled=True, has_password=True, port=port,
+            url=f"http://127.0.0.1:{port}", detail="x", scope=scope, effective_scope=scope,
+            bind_address="192.168.1.10" if network else "",
+        )
+
+    def _status(self, state: str, **fields: object):
+        from okul_zili.firewall import RuleState, RuleStatus
+
+        return RuleStatus(RuleState(state), f"Kural durumu: {state}.", **fields)  # type: ignore[arg-type]
+
+    def test_rows_for_every_combination_on_windows(self) -> None:
+        from okul_zili.panel_control import firewall_view
+        from okul_zili.preflight import firewall_check
+
+        exact = dict(port=8765, local_subnet_only=True, public_profile=False, rule_count=1)
+        cases = (
+            # (panel ağa açık mı, kural durumu, beklenen düzey ya da None, metinde geçmesi gereken)
+            # Kural yokken ağ dinleyicisi açılmaz; satır "açık" demez, ne yapılacağını söyler.
+            (True, self._status("yok"), "uyarı", "ama güvenlik duvarı kuralı yok; kural kurulana kadar ağ paneli açılmaz"),
+            (True, self._status("bilinmiyor"), "uyarı", "Panel okul ağına açılacak şekilde ayarlı"),
+            (True, None, "uyarı", "henüz okunmadı"),
+            (True, self._status("var", **exact), "iyi", "Kural durumu: var."),
+            (True, self._status("var", **{**exact, "port": 9000}), "uyarı", "başka bir kapı"),
+            (True, self._status("var", **{**exact, "public_profile": True}), "uyarı", "Kural durumu"),
+            (True, self._status("var", **{**exact, "local_subnet_only": False}), "uyarı", "Kural durumu"),
+            (True, self._status("var", **{**exact, "rule_count": 2}), "uyarı", "Kural durumu"),
+            (False, self._status("var", **exact), "uyarı", "kuralı duruyor ama panel okul ağına açık değil"),
+            (False, self._status("yok"), None, ""),
+            (False, self._status("bilinmiyor"), None, ""),
+            (False, None, None, ""),
+        )
+        for network, status, level, needle in cases:
+            with self.subTest(ag=network, kural=getattr(getattr(status, "state", None), "value", None), ayrinti=needle):
+                view = firewall_view(self._state(network=network), status, supported=True)
+                check = firewall_check(view)
+                if level is None:
+                    self.assertIsNone(check)
+                    continue
+                self.assertEqual(("panel_firewall", level, "Panel güvenlik duvarı"), (check.key, check.level, check.title))
+                self.assertIn(needle, check.detail)
+
+    def test_row_tells_whether_the_network_listener_is_really_open(self) -> None:
+        from okul_zili.panel_control import firewall_view
+        from okul_zili.preflight import firewall_check
+
+        exact = dict(port=8765, local_subnet_only=True, public_profile=False, rule_count=1)
+        listening = replace(self._state(network=True), network_code="dinliyor")
+        missing_address = replace(self._state(network=True), network_code="adres_yok")
+        unknown = self._status("bilinmiyor")
+        self.assertIn("Panel okul ağına açık;", firewall_view(listening, unknown, supported=True).text)
+        text = firewall_view(missing_address, unknown, supported=True).text
+        self.assertIn("şu anda ağda dinlemiyor", text)
+        self.assertNotIn("Panel okul ağına açık;", text)
+        # Kural uygun ama ağ paneli başka nedenle (adres) açılamadı: kart bunu söyler.
+        fine = firewall_view(missing_address, self._status("var", **exact), supported=True)
+        self.assertEqual("uygun", fine.code)
+        self.assertIn("başka bir nedenle açılamadı", fine.text)
+        # Devre dışı bırakılmış / engelleyen kural "uygun" değildir.
+        broken = firewall_view(listening, self._status("var", **exact, usable=False), supported=True)
+        self.assertEqual(("kural_farkli", "uyarı"), (broken.code, broken.level))
+        self.assertNotIn("başka bir kapı", broken.text)
+        # Arka plan sorgusu sürerken satır gösterilmez.
+        from okul_zili.panel_control import FirewallView
+
+        self.assertIsNone(firewall_check(FirewallView("denetleniyor", "iyi", "…", True)))
+
+    def test_linux_row_points_to_the_instructions_and_never_warns(self) -> None:
+        from okul_zili.panel_control import firewall_view
+        from okul_zili.preflight import firewall_check
+        from okul_zili.remote_access import LocalInterface
+
+        view = firewall_view(
+            self._state(network=True), None, supported=False,
+            interfaces=(LocalInterface("192.168.1.10", 24),),
+        )
+        check = firewall_check(view)
+        self.assertEqual("iyi", check.level)
+        self.assertIn("Yönergeyi göster", check.detail)
+        self.assertIn("sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp", view.instructions)
+        self.assertFalse(view.can_install or view.can_remove)
+        self.assertIsNone(firewall_check(firewall_view(self._state(network=False), None, supported=False)))
+
+    def test_broken_view_is_a_warning_not_a_crash(self) -> None:
+        from okul_zili.preflight import firewall_check
+
+        for broken in (None, object(), type("G", (), {"code": "x", "level": "tamam", "text": "y"})()):
+            with self.subTest(gorunum=repr(broken)):
+                check = firewall_check(broken)
+                self.assertEqual(("panel_firewall", "uyarı"), (check.key, check.level))
 
 
 if __name__ == "__main__":
