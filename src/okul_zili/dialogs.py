@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
+import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable
@@ -37,6 +38,23 @@ from .domain import (
     sort_specs,
 )
 from .exams import exam_events
+from .panel_control import (
+    ALLOWLIST_HINT,
+    ALLOWLIST_IGNORED_NOTICE,
+    ALLOWLIST_TITLE,
+    FIREWALL_UAC_NOTE,
+    FIREWALL_WINDOWS_ALERT_NOTE,
+    PASSWORD_REQUIRED_HINT,
+    SCOPE_LIST,
+    SCOPE_LOCAL,
+    SCOPE_OPTIONS,
+    consent_summary,
+    interface_choices,
+    open_confirmation,
+    panel_address,
+    plan_access,
+    risk_notice,
+)
 from .sound_catalog import SOUND_BY_ID, SOUND_DEFINITIONS
 from .ui_theme import (
     ACCENT,
@@ -1872,16 +1890,110 @@ class PanelPasswordDialog(SafeModalToplevel):
         self.destroy()
 
 
+class RiskConsentDialog(SafeModalToplevel):
+    """Risk bilgilendirmesi (Faz 11, K4): dokuz madde, açık onay kutusu.
+
+    ``notice`` denetleyicinin verdiği bilgilendirmedir (``title``, ``intro``,
+    ``items``, ``consent_label``, ``version``). Onay kutusu işaretlenmeden
+    "Ağa aç" düğmesi etkin olmaz; vazgeçilirse ``accepted`` ``False`` kalır ve
+    çağıran hiçbir ayarı değiştirmez. ``read_only`` kipinde metin yalnız okunur
+    (onaydan sonra da ayar penceresinden açılabilir).
+    """
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        notice: object,
+        *,
+        read_only: bool = False,
+        footer: str = "",
+    ) -> None:
+        super().__init__(parent)
+        self.notice = notice
+        self.read_only = read_only
+        self.accepted = False
+        self.version = int(getattr(notice, "version", 0))
+        self.title("Okul Zili — Ağ erişimi bilgilendirmesi")
+        apply_window_icon(self)
+        self.consent_var = tk.BooleanVar(value=False)
+        card = _dialog_card(self, 680, 640)
+        card.grid_rowconfigure(1, weight=1)
+        header = ctk.CTkFrame(card, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew")
+        _dialog_title(header, str(getattr(notice, "title", "")), str(getattr(notice, "intro", "")))
+        self.text_box = ctk.CTkTextbox(
+            card,
+            wrap="word",
+            fg_color=SURFACE_ALT,
+            text_color=INK,
+            border_width=1,
+            border_color=BORDER,
+            corner_radius=12,
+            font=ctk.CTkFont("Segoe UI Variable Text", 13),
+        )
+        self.text_box.grid(row=1, column=0, sticky="nsew", padx=26, pady=(0, 10))
+        items = tuple(getattr(notice, "items", ()))
+        self.text_box.insert(
+            "end",
+            "\n\n".join(f"{index}. {item}" for index, item in enumerate(items, start=1)),
+        )
+        self.text_box.configure(state="disabled")
+        footer_frame = ctk.CTkFrame(card, fg_color="transparent")
+        footer_frame.grid(row=2, column=0, sticky="ew", padx=26, pady=(0, 22))
+        if footer:
+            ctk.CTkLabel(footer_frame, text=footer, anchor="w", justify="left", wraplength=560, text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 11)).pack(fill="x", pady=(0, 8))
+        self.consent_box: ctk.CTkCheckBox | None = None
+        self.accept_button: ctk.CTkButton | None = None
+        if read_only:
+            _secondary_button(footer_frame, "Kapat", self.destroy, 100).pack(side="right")
+        else:
+            self.consent_box = ctk.CTkCheckBox(
+                footer_frame,
+                text=str(getattr(notice, "consent_label", "Okudum, anladım.")),
+                variable=self.consent_var,
+                command=self._sync_accept,
+                text_color=INK,
+                fg_color=TEAL,
+                hover_color=TEAL_HOVER,
+                font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"),
+            )
+            self.consent_box.pack(anchor="w", pady=(0, 10))
+            buttons = ctk.CTkFrame(footer_frame, fg_color="transparent")
+            buttons.pack(fill="x")
+            self.accept_button = _primary_button(buttons, "Ağa aç", self._accept, 130)
+            self.accept_button.pack(side="right")
+            _secondary_button(buttons, "Vazgeç", self.destroy, 100).pack(side="right", padx=(0, 10))
+            self._sync_accept()
+
+    def _sync_accept(self) -> None:
+        if self.accept_button is not None:
+            self.accept_button.configure(state="normal" if self.consent_var.get() else "disabled")
+
+    def _accept(self) -> None:
+        # Düğme devre dışıyken klavyeden tetiklense de onaysız kabul edilmez.
+        if self.read_only or not self.consent_var.get():
+            return
+        self.accepted = True
+        self.destroy()
+
+
 class PanelSettingsDialog(SafeModalToplevel):
-    """Yerel panel ayarları: aç/kapat, parola ve kapı (Faz 10).
+    """Yerel panel ayarları: aç/kapat, erişim kapsamı, parola, kapı, güvenlik duvarı (Faz 10–11).
 
     Yalnız yerel yönetici açar (çağıran ``yapilandir`` yetkisini doğrular).
     ``controller`` panel denetleyicisidir (``state``, ``set_enabled``,
     ``set_password``, ``set_port``, ``suggest_password``,
-    ``reset_login_throttle``); bu pencere ağ modülü
-    içe aktarmaz. Bu sürümde panel yalnız zil bilgisayarının kendisinden
-    (127.0.0.1) açılır.
+    ``reset_login_throttle``, ``configure_network``, ``close_all_sessions``,
+    ``retry_network``, ``local_interfaces``, ``firewall_view``,
+    ``firewall_install``, ``firewall_remove``); bu pencere ağ modülü ve panel
+    sunucusunu içe aktarmaz. İçerik kaydırılabilir olduğundan pencere 1366×768
+    ekrana sığar; alt düğmeler her zaman görünür.
+
+    ``firewall_async=False`` güvenlik duvarı sorgusunu aynı iş parçacığında
+    yapar (sınamalar için).
     """
+
+    FIREWALL_RECHECK_MS = (2000, 3000, 4000, 6000)
 
     def __init__(
         self,
@@ -1889,70 +2001,219 @@ class PanelSettingsDialog(SafeModalToplevel):
         controller: object,
         is_local_pin: Callable[[str], bool],
         on_change: Callable[[], None] | None = None,
+        *,
+        firewall_async: bool = True,
     ) -> None:
         super().__init__(parent)
         self.controller = controller
         self._is_local_pin = is_local_pin
         self._on_change = on_change
+        self._firewall_async = firewall_async
+        self._fw_box: list[object] | None = None
+        self._fw_again = False
+        self._fw_view: object | None = None
+        self._fw_prompt = False
+        self._fw_goal: str | None = None
+        self._fw_rechecks: list[int] = []
+        self._interface_addresses: dict[str, str] = {}
         self.title("Okul Zili — Yerel panel")
         apply_window_icon(self)
         self.port_var = tk.StringVar()
-        card = _dialog_card(self, 620, 690)
+        self.scope_var = tk.StringVar(value=SCOPE_LOCAL)
+        self.interface_var = tk.StringVar()
+        label_font = ctk.CTkFont("Segoe UI Variable Text", 12, "bold")
+        small_font = ctk.CTkFont("Segoe UI Variable Text", 11)
+        card = _dialog_card(self, 760, 700)
+        card.grid_rowconfigure(1, weight=1)
+        header = ctk.CTkFrame(card, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew")
         _dialog_title(
-            card,
+            header,
             "Yerel panel",
             "Zil çalma, ses durdurma, bugünü sessize alma ve erteleme için küçük bir web sayfası. "
-            "Bu sürümde yalnız bu bilgisayarın tarayıcısından açılır; okul ağına açılmaz. "
+            "Varsayılan olarak yalnız bu bilgisayardan açılır; isterseniz okul ağına açabilirsiniz. "
             "Kapalıyken uygulama hiçbir bağlantı kabul etmez.",
         )
-        status_card = ctk.CTkFrame(card, fg_color=SURFACE_ALT, corner_radius=12)
-        status_card.pack(fill="x", padx=26, pady=(0, 12))
-        self.status_label = ctk.CTkLabel(status_card, text="", anchor="w", justify="left", wraplength=520, text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold"))
+        body = ctk.CTkScrollableFrame(card, fg_color="transparent", corner_radius=0)
+        body.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 4))
+        self.body = body
+
+        status_card = ctk.CTkFrame(body, fg_color=SURFACE_ALT, corner_radius=12)
+        status_card.pack(fill="x", padx=12, pady=(0, 10))
+        self.status_label = ctk.CTkLabel(status_card, text="", anchor="w", justify="left", wraplength=600, text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold"))
         self.status_label.pack(fill="x", padx=14, pady=(12, 2))
-        self.detail_label = ctk.CTkLabel(status_card, text="", anchor="w", justify="left", wraplength=520, text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12))
+        self.detail_label = ctk.CTkLabel(status_card, text="", anchor="w", justify="left", wraplength=600, text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12))
         self.detail_label.pack(fill="x", padx=14, pady=(0, 12))
+        # Parola yokken "Paneli aç" devre dışıdır; nedeni ilk ekranda görünür olmalı
+        # (parola satırı kaydırma alanının altındadır).
+        self.password_hint = ctk.CTkLabel(status_card, text=PASSWORD_REQUIRED_HINT, anchor="w", justify="left", wraplength=600, text_color=WARNING_TEXT, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"))
 
-        address_row = ctk.CTkFrame(card, fg_color="transparent")
-        address_row.pack(fill="x", padx=26, pady=(0, 10))
-        ctk.CTkLabel(address_row, text="Adres", width=110, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(side="left")
-        self.address_label = ctk.CTkLabel(address_row, text="", anchor="w", text_color=INK, font=ctk.CTkFont("Consolas", 13))
-        self.address_label.pack(side="left", fill="x", expand=True)
-        self.copy_button = _secondary_button(address_row, "Adresi kopyala", self._copy_address, 130)
+        address_row = ctk.CTkFrame(body, fg_color="transparent")
+        address_row.pack(fill="x", padx=12, pady=(0, 2))
+        ctk.CTkLabel(address_row, text="Panel adresi", width=110, anchor="w", text_color=INK_SUBTLE, font=label_font).pack(side="left")
+        # Salt okunur giriş kutusu: adres fareyle de seçilip kopyalanabilir.
+        self.address_var = tk.StringVar()
+        self.address_entry = ctk.CTkEntry(address_row, textvariable=self.address_var, state="readonly", height=38, corner_radius=10, fg_color=INPUT, border_color=BORDER, font=ctk.CTkFont("Consolas", 13))
+        self.address_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self.copy_button = _secondary_button(address_row, "Kopyala", self._copy_address, 96)
         self.copy_button.pack(side="right")
+        self.address_note = ctk.CTkLabel(body, text="", anchor="w", justify="left", wraplength=620, text_color=MUTED, font=small_font)
+        self.address_note.pack(fill="x", padx=12, pady=(0, 10))
 
-        port_row = ctk.CTkFrame(card, fg_color="transparent")
-        port_row.pack(fill="x", padx=26, pady=(0, 10))
-        ctk.CTkLabel(port_row, text="Kapı numarası", width=110, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(side="left")
+        # --- Erişim kapsamı (K1) ---
+        scope_card = ctk.CTkFrame(body, fg_color=SURFACE_ALT, corner_radius=12)
+        scope_card.pack(fill="x", padx=12, pady=(0, 10))
+        ctk.CTkLabel(scope_card, text="Panele kimler ulaşabilir?", anchor="w", text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold")).pack(fill="x", padx=14, pady=(12, 4))
+        self.scope_buttons: dict[str, ctk.CTkRadioButton] = {}
+        for code, label, description in SCOPE_OPTIONS:
+            radio = ctk.CTkRadioButton(scope_card, text=label, value=code, variable=self.scope_var, command=self._render_scope_fields, text_color=INK, fg_color=TEAL, hover_color=TEAL_HOVER, font=label_font)
+            radio.pack(anchor="w", padx=14, pady=(6, 0))
+            self.scope_buttons[code] = radio
+            ctk.CTkLabel(scope_card, text=description, anchor="w", justify="left", wraplength=560, text_color=MUTED, font=small_font).pack(fill="x", padx=(42, 14))
+        interface_row = ctk.CTkFrame(scope_card, fg_color="transparent")
+        interface_row.pack(fill="x", padx=14, pady=(10, 0))
+        ctk.CTkLabel(interface_row, text="Bu bilgisayarın ağ adresi", width=170, anchor="w", text_color=INK_SUBTLE, font=label_font).pack(side="left")
+        self.interface_box = ctk.CTkComboBox(interface_row, variable=self.interface_var, values=[], state="readonly", width=300, height=38, corner_radius=10, fg_color=INPUT, border_color=BORDER, button_color=TEAL)
+        self.interface_box.pack(side="left")
+        _secondary_button(interface_row, "Yenile", self._reload_interfaces, 80).pack(side="left", padx=(10, 0))
+        self.interface_note = ctk.CTkLabel(scope_card, text="Panel ağda yalnız seçtiğiniz bu tek adreste dinler. Adresin değişmemesi için modemde bu bilgisayara sabit adres verin.", anchor="w", justify="left", wraplength=600, text_color=MUTED, font=small_font)
+        self.interface_note.pack(fill="x", padx=14, pady=(2, 0))
+        self.allowlist_title = ctk.CTkLabel(scope_card, text=ALLOWLIST_TITLE, anchor="w", justify="left", wraplength=600, text_color=INK_SUBTLE, font=label_font)
+        self.allowlist_title.pack(fill="x", padx=14, pady=(10, 0))
+        self.allowlist_box = ctk.CTkTextbox(scope_card, height=84, wrap="none", fg_color=INPUT, text_color=INK, border_width=1, border_color=BORDER, corner_radius=10, font=ctk.CTkFont("Consolas", 13))
+        self.allowlist_box.pack(fill="x", padx=14, pady=(4, 0))
+        self.allowlist_hint = ctk.CTkLabel(scope_card, text=ALLOWLIST_HINT, anchor="w", justify="left", wraplength=600, text_color=MUTED, font=small_font)
+        self.allowlist_hint.pack(fill="x", padx=14, pady=(2, 0))
+        self.access_error = ctk.CTkLabel(scope_card, text="", anchor="w", justify="left", wraplength=600, text_color=CRITICAL, font=small_font)
+        self.consent_label = ctk.CTkLabel(scope_card, text="", anchor="w", justify="left", wraplength=600, text_color=MUTED, font=small_font)
+        self.consent_label.pack(fill="x", padx=14, pady=(8, 0))
+        scope_buttons = ctk.CTkFrame(scope_card, fg_color="transparent")
+        scope_buttons.pack(fill="x", padx=14, pady=(8, 12))
+        self.scope_buttons_row = scope_buttons
+        self.save_access_button = _primary_button(scope_buttons, "Erişim ayarını kaydet", self._save_access, 190)
+        self.save_access_button.pack(side="left")
+        _secondary_button(scope_buttons, "Bilgilendirmeyi oku", self._show_notice, 170).pack(side="left", padx=(10, 0))
+        self.retry_button = _secondary_button(scope_buttons, "Ağı yeniden dene", self._retry_network, 150)
+
+        # --- Güvenlik duvarı (K7) ---
+        firewall_card = ctk.CTkFrame(body, fg_color=SURFACE_ALT, corner_radius=12)
+        firewall_card.pack(fill="x", padx=12, pady=(0, 10))
+        ctk.CTkLabel(firewall_card, text="Güvenlik duvarı", anchor="w", text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold")).pack(fill="x", padx=14, pady=(12, 2))
+        self.firewall_label = ctk.CTkLabel(firewall_card, text="Güvenlik duvarı kuralı denetleniyor…", anchor="w", justify="left", wraplength=600, text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12))
+        self.firewall_label.pack(fill="x", padx=14, pady=(0, 6))
+        firewall_buttons = ctk.CTkFrame(firewall_card, fg_color="transparent")
+        firewall_buttons.pack(fill="x", padx=14, pady=(0, 4))
+        self.firewall_install_button = _secondary_button(firewall_buttons, "Kuralı kur", self._install_firewall, 140)
+        self.firewall_install_button.pack(side="left")
+        self.firewall_remove_button = _secondary_button(firewall_buttons, "Kuralı kaldır", self._remove_firewall, 140)
+        self.firewall_remove_button.pack(side="left", padx=(10, 0))
+        self.firewall_guide_button = _secondary_button(firewall_buttons, "Yönergeyi göster", self._show_firewall_guide, 160)
+        self.firewall_check_button = _secondary_button(firewall_buttons, "Yeniden denetle", lambda: self._load_firewall(True), 140)
+        self.firewall_check_button.pack(side="right")
+        self.firewall_note = ctk.CTkLabel(firewall_card, text="Kuralı kurmak ve kaldırmak Windows yönetici izni ister (izin penceresinde “Evet”). Kural yalnız Özel ve Etki alanı ağlarında, yalnız yerel alt ağdan ve yalnız panelin kapısı için izin verir.", anchor="w", justify="left", wraplength=600, text_color=MUTED, font=small_font)
+        self.firewall_note.pack(fill="x", padx=14, pady=(0, 12))
+
+        port_row = ctk.CTkFrame(body, fg_color="transparent")
+        port_row.pack(fill="x", padx=12, pady=(0, 10))
+        ctk.CTkLabel(port_row, text="Kapı numarası", width=110, anchor="w", text_color=INK_SUBTLE, font=label_font).pack(side="left")
         ctk.CTkEntry(port_row, textvariable=self.port_var, width=110, height=40, corner_radius=10, fg_color=INPUT, border_color=BORDER).pack(side="left")
-        ctk.CTkLabel(port_row, text="1024–65535", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 11)).pack(side="left", padx=10)
+        ctk.CTkLabel(port_row, text="1024–65535", text_color=MUTED, font=small_font).pack(side="left", padx=10)
         _secondary_button(port_row, "Kapıyı kaydet", self._save_port, 130).pack(side="right")
 
-        password_row = ctk.CTkFrame(card, fg_color="transparent")
-        password_row.pack(fill="x", padx=26, pady=(0, 10))
-        ctk.CTkLabel(password_row, text="Panel parolası", width=110, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(side="left")
+        password_row = ctk.CTkFrame(body, fg_color="transparent")
+        password_row.pack(fill="x", padx=12, pady=(0, 10))
+        ctk.CTkLabel(password_row, text="Panel parolası", width=110, anchor="w", text_color=INK_SUBTLE, font=label_font).pack(side="left")
         self.password_label = ctk.CTkLabel(password_row, text="", anchor="w", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12))
         self.password_label.pack(side="left", fill="x", expand=True)
         self.password_button = _secondary_button(password_row, "Parola belirle", self._change_password, 150)
         self.password_button.pack(side="right")
 
+        session_row = ctk.CTkFrame(body, fg_color="transparent")
+        session_row.pack(fill="x", padx=12, pady=(0, 10))
+        ctk.CTkLabel(session_row, text="Oturumlar", width=110, anchor="w", text_color=INK_SUBTLE, font=label_font).pack(side="left")
+        self.session_label = ctk.CTkLabel(session_row, text="", anchor="w", text_color=MUTED, font=small_font)
+        self.session_label.pack(side="left", fill="x", expand=True)
+        self.sessions_button = _secondary_button(session_row, "Tüm oturumları kapat", self._close_sessions, 180)
+        self.sessions_button.pack(side="right")
+
         # Hatalı denemeler bu bilgisayardaki herkesi (doğru parolayı bileni de)
         # bekletir; yerel yönetici beklemeyi buradan kaldırır.
-        lock_row = ctk.CTkFrame(card, fg_color="transparent")
-        lock_row.pack(fill="x", padx=26, pady=(0, 10))
-        ctk.CTkLabel(lock_row, text="Giriş kilidi", width=110, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(side="left")
-        ctk.CTkLabel(lock_row, text="Hatalı denemelerden sonraki beklemeyi kaldırır", anchor="w", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 11)).pack(side="left", fill="x", expand=True)
+        lock_row = ctk.CTkFrame(body, fg_color="transparent")
+        lock_row.pack(fill="x", padx=12, pady=(0, 10))
+        ctk.CTkLabel(lock_row, text="Giriş kilidi", width=110, anchor="w", text_color=INK_SUBTLE, font=label_font).pack(side="left")
+        ctk.CTkLabel(lock_row, text="Hatalı denemelerden sonraki beklemeyi kaldırır", anchor="w", text_color=MUTED, font=small_font).pack(side="left", fill="x", expand=True)
         self.reset_lock_button = _secondary_button(lock_row, "Giriş kilidini sıfırla", self._reset_login_lock, 170)
         self.reset_lock_button.pack(side="right")
 
         buttons = ctk.CTkFrame(card, fg_color="transparent")
-        buttons.pack(fill="x", padx=26, pady=(8, 24), side="bottom")
+        buttons.grid(row=2, column=0, sticky="ew", padx=26, pady=(6, 20))
         self.toggle_button = _primary_button(buttons, "Paneli aç", self._toggle, 150)
         self.toggle_button.pack(side="left")
         _secondary_button(buttons, "Kapat", self.destroy, 100).pack(side="right")
+        self._load_fields()
         self._render()
+        self._load_firewall(False)
 
     def _state(self) -> object:
         return self.controller.state()  # type: ignore[attr-defined]
+
+    # --- görünüm -----------------------------------------------------------
+
+    def _load_fields(self) -> None:
+        """Kayıtlı kapsamı, listeyi ve ağ adresini alanlara yazar (açılışta ve kayıttan sonra)."""
+        state = self._state()
+        self.scope_var.set(str(getattr(state, "scope", SCOPE_LOCAL)))
+        self.allowlist_box.configure(state="normal")
+        self.allowlist_box.delete("1.0", "end")
+        self.allowlist_box.insert("end", "\n".join(str(item) for item in getattr(state, "allowlist", ())))
+        self._reload_interfaces()
+        self._render_scope_fields()
+
+    def _reload_interfaces(self) -> None:
+        saved = str(getattr(self._state(), "bind_address", "") or "")
+        try:
+            interfaces = tuple(self.controller.local_interfaces())  # type: ignore[attr-defined]
+        except Exception:
+            interfaces = ()
+        current = self._interface_addresses.get(self.interface_var.get(), "") or saved
+        choices, selected = interface_choices(interfaces, current)
+        self._interface_addresses = {label: address for label, address in choices}
+        self.interface_box.configure(values=[label for label, _address in choices])
+        shown = next((label for label, address in choices if address == selected), "")
+        self.interface_var.set(shown)
+        if not choices:
+            self.interface_note.configure(
+                text="Bu bilgisayarda okul ağına bağlı bir adres bulunamadı. Ağ kablosunu ya da Wi-Fi bağlantısını denetleyip “Yenile”ye basın.",
+                text_color=WARNING_TEXT,
+            )
+        else:
+            self.interface_note.configure(
+                text="Panel ağda yalnız seçtiğiniz bu tek adreste dinler. Adresin değişmemesi için modemde bu bilgisayara sabit adres verin.",
+                text_color=MUTED,
+            )
+
+    def _selected_address(self) -> str:
+        return self._interface_addresses.get(self.interface_var.get(), "")
+
+    def _render_scope_fields(self) -> None:
+        scope = self.scope_var.get()
+        network = scope != SCOPE_LOCAL
+        self.interface_box.configure(state="readonly" if network else "disabled")
+        # İzin listesi YALNIZ "Yalnız listedeki adresler" kapsamında uygulanır;
+        # "Yerel ağdaki tüm cihazlar"da kutu kapalıdır ve bunu açıkça söyler.
+        self.allowlist_box.configure(state="normal" if scope == SCOPE_LIST else "disabled")
+        if network and scope != SCOPE_LIST:
+            self.allowlist_hint.configure(text=ALLOWLIST_IGNORED_NOTICE, text_color=WARNING_TEXT)
+        else:
+            self.allowlist_hint.configure(text=ALLOWLIST_HINT, text_color=MUTED)
+        self._set_access_error("")
+
+    def _set_access_error(self, text: str) -> None:
+        self.access_error.configure(text=text)
+        if text and not self.access_error.winfo_manager():
+            self.access_error.pack(fill="x", padx=14, pady=(6, 0), before=self.consent_label)
+        elif not text and self.access_error.winfo_manager():
+            self.access_error.pack_forget()
 
     def _render(self) -> None:
         state = self._state()
@@ -1960,36 +2221,315 @@ class PanelSettingsDialog(SafeModalToplevel):
         enabled = bool(getattr(state, "enabled", False))
         has_password = bool(getattr(state, "has_password", False))
         port = int(getattr(state, "port", 0))
-        if running:
+        network_open = bool(getattr(state, "network_open", False))
+        level = str(getattr(state, "level", "iyi"))
+        if network_open:
+            self.status_label.configure(text="●  Ağ paneli AÇIK", text_color=WARNING_TEXT)
+        elif running and str(getattr(state, "network_code", "")) == "duvar_kurali":
+            self.status_label.configure(text="▲  Yerel panel AÇIK — ağ paneli güvenlik duvarı kuralını bekliyor", text_color=WARNING_TEXT)
+        elif running and level == "kritik":
+            self.status_label.configure(text="▲  Yerel panel AÇIK — ağ paneli açılamadı", text_color=CRITICAL)
+        elif running:
             self.status_label.configure(text="●  Yerel panel AÇIK", text_color=SUCCESS)
         elif enabled:
             self.status_label.configure(text="▲  Yerel panel açık ayarlı ama çalışmıyor", text_color=WARNING_TEXT)
         else:
             self.status_label.configure(text="○  Yerel panel kapalı", text_color=INK)
         self.detail_label.configure(text=str(getattr(state, "detail", "")))
-        self.address_label.configure(text=str(getattr(state, "url", None) or f"http://127.0.0.1:{port}"))
+        if not has_password and not self.password_hint.winfo_manager():
+            self.password_hint.pack(fill="x", padx=14, pady=(0, 12))
+        elif has_password and self.password_hint.winfo_manager():
+            self.password_hint.pack_forget()
+        local_url = str(getattr(state, "url", None) or f"http://127.0.0.1:{port}")
+        self.address_var.set(str(panel_address(state) or local_url))
+        if network_open:
+            self.address_note.configure(text=f"Ağdaki cihazlar yukarıdaki adresi kullanır. Bu bilgisayardan: {local_url}")
+        elif running:
+            self.address_note.configure(text="Bu adres yalnız bu bilgisayarın tarayıcısında açılır.")
+        else:
+            self.address_note.configure(text="Panel açıldığında kullanılacak adres.")
         self.copy_button.configure(state="normal" if running else "disabled")
         self.reset_lock_button.configure(state="normal" if running else "disabled")
+        sessions = int(getattr(state, "session_count", 0) or 0)
+        self.session_label.configure(text=f"Açık oturum: {sessions}" if running else "Panel çalışmıyor")
+        self.sessions_button.configure(state="normal" if running else "disabled")
         if not self.port_var.get().strip():
             self.port_var.set(str(port))
         self.password_label.configure(text="●  Parola tanımlı" if has_password else "○  Parola tanımlı değil")
         self.password_button.configure(text="Parolayı değiştir" if has_password else "Parola belirle")
+        self.consent_label.configure(text=consent_summary(state))
+        failed = running and str(getattr(state, "network_code", "")) in ("adres_yok", "kapi_kullanimda", "hata")
+        if failed and not self.retry_button.winfo_manager():
+            self.retry_button.pack(side="right")
+        elif not failed and self.retry_button.winfo_manager():
+            self.retry_button.pack_forget()
         self.toggle_button.configure(
             text="Paneli kapat" if enabled else "Paneli aç",
             state="normal" if (enabled or has_password) else "disabled",
         )
 
-    def _changed(self) -> None:
+    def _changed(self, *, firewall_prompt: bool = False) -> None:
         self._render()
         if self._on_change is not None:
             self._on_change()
+        self._fw_prompt = self._fw_prompt or firewall_prompt
+        self._load_firewall(True)
 
     def _copy_address(self) -> None:
-        url = getattr(self._state(), "url", None)
+        url = panel_address(self._state())
         if not url:
             return
         self.clipboard_clear()
         self.clipboard_append(str(url))
+
+    # --- erişim kapsamı ve risk onayı (K1, K4) ------------------------------
+
+    def _allowlist_text(self) -> str:
+        return self.allowlist_box.get("1.0", "end").strip()
+
+    def _ask_consent(self) -> int | None:
+        """Risk bilgilendirmesini gösterir; onaylanırsa metnin sürümünü döndürür."""
+        dialog = RiskConsentDialog(self, risk_notice())
+        self.wait_window(dialog)
+        return dialog.version if dialog.accepted else None
+
+    def _save_access(self) -> None:
+        state = self._state()
+        scope = self.scope_var.get()
+        plan = plan_access(state, scope, self._allowlist_text(), self._selected_address())
+        if not plan.ok:
+            self._set_access_error("\n".join(plan.errors))
+            return
+        self._set_access_error("")
+        consent_version: int | None = None
+        if plan.needs_consent:
+            consent_version = self._ask_consent()
+            if consent_version is None:
+                # Vazgeçildi: hiçbir ayar değişmez, seçim kayıtlı kapsama döner.
+                self.scope_var.set(str(getattr(state, "scope", SCOPE_LOCAL)))
+                self._render_scope_fields()
+                return
+        try:
+            self.controller.configure_network(  # type: ignore[attr-defined]
+                plan.scope,
+                allowlist=plan.allowlist,
+                bind_address=plan.bind_address,
+                consent_version=consent_version,
+            )
+        except (ValueError, RuntimeError) as exc:
+            self._set_access_error(str(exc))
+            return
+        self._load_fields()
+        self._changed(firewall_prompt=True)
+
+    def _show_notice(self) -> None:
+        dialog = RiskConsentDialog(self, risk_notice(), read_only=True, footer=consent_summary(self._state()))
+        self.wait_window(dialog)
+
+    def _retry_network(self) -> None:
+        self.controller.retry_network()  # type: ignore[attr-defined]
+        self._changed()
+
+    def _close_sessions(self) -> None:
+        closed = int(self.controller.close_all_sessions())  # type: ignore[attr-defined]
+        messagebox.showinfo(
+            "Yerel panel",
+            f"{closed} panel oturumu kapatıldı. Panel açık kalır; herkes yeniden parola girer."
+            if closed
+            else "Açık panel oturumu yok.",
+            parent=self,
+        )
+        self._changed()
+
+    # --- güvenlik duvarı (K7) ------------------------------------------------
+
+    def _load_firewall(self, refresh: bool) -> None:
+        """Kuralın durumunu okur; sorgu alt süreç çalıştırdığından arayüzü bekletmez."""
+        if not self._firewall_async:
+            try:
+                view = self.controller.firewall_view(refresh=refresh)  # type: ignore[attr-defined]
+            except Exception:
+                view = None
+            self._apply_firewall(view)
+            return
+        if self._fw_box is not None:
+            # Süren sorgu ayar değişmeden önce başlamış olabilir: bitince yinelenir.
+            self._fw_again = True
+            return
+        box: list[object] = []
+        self._fw_box = box
+        controller = self.controller
+
+        def work() -> None:
+            try:
+                box.append(controller.firewall_view(refresh=refresh))  # type: ignore[attr-defined]
+            except Exception:
+                box.append(None)
+
+        threading.Thread(target=work, name="guvenlik-duvari-sorgu", daemon=True).start()
+        self.after(120, self._poll_firewall)
+
+    def _poll_firewall(self) -> None:
+        if not self.winfo_exists():
+            return
+        box = self._fw_box
+        if box is None:
+            return
+        if not box:
+            self.after(120, self._poll_firewall)
+            return
+        self._fw_box = None
+        if self._fw_again:
+            self._fw_again = False
+            self._load_firewall(True)
+            return
+        self._apply_firewall(box[0])
+
+    def _apply_firewall(self, view: object | None) -> None:
+        self._fw_view = view
+        # Kural durumu ağ dinleyicisini açıp kapatabilir: durum kartı da yenilenir.
+        self._render()
+        if view is None:
+            self.firewall_label.configure(text="Güvenlik duvarı kuralının durumu okunamadı.", text_color=WARNING_TEXT)
+            self.firewall_install_button.configure(state="disabled")
+            self.firewall_remove_button.configure(state="disabled")
+            return
+        supported = bool(getattr(view, "supported", False))
+        code = str(getattr(view, "code", ""))
+        level = str(getattr(view, "level", "iyi"))
+        self.firewall_label.configure(
+            text=str(getattr(view, "text", "")),
+            text_color=WARNING_TEXT if level != "iyi" else (SUCCESS if code == "uygun" else MUTED),
+        )
+        self.firewall_install_button.configure(
+            text="Kuralı güncelle" if code == "kural_farkli" else "Kuralı kur",
+            state="normal" if getattr(view, "can_install", False) else "disabled",
+        )
+        self.firewall_remove_button.configure(state="normal" if getattr(view, "can_remove", False) else "disabled")
+        if supported:
+            self.firewall_guide_button.pack_forget()
+            if not self.firewall_install_button.winfo_manager():
+                self.firewall_install_button.pack(side="left")
+                self.firewall_remove_button.pack(side="left", padx=(10, 0))
+            self.firewall_note.configure(text="Kuralı kurmak ve kaldırmak Windows yönetici izni ister (izin penceresinde “Evet”). Kural yalnız Özel ve Etki alanı ağlarında, yalnız yerel alt ağdan ve yalnız panelin kapısı için izin verir.")
+        else:
+            self.firewall_install_button.pack_forget()
+            self.firewall_remove_button.pack_forget()
+            has_guide = bool(getattr(view, "instructions", ""))
+            if has_guide and not self.firewall_guide_button.winfo_manager():
+                self.firewall_guide_button.pack(side="left")
+            elif not has_guide:
+                self.firewall_guide_button.pack_forget()
+            self.firewall_note.configure(text="Bu işletim sisteminde güvenlik duvarını Okul Zili değiştirmez; yapılacak işlem yönergede anlatılır.")
+        if self._fw_goal is not None:
+            self._follow_firewall(code)
+            return
+        if self._fw_prompt:
+            self._fw_prompt = False
+            self._offer_firewall(view, code)
+
+    def _offer_firewall(self, view: object, code: str) -> None:
+        """Ayar değişince öneri: ağ açıldıysa kuralı kur/güncelle, kapandıysa kaldır."""
+        if not bool(getattr(view, "supported", False)):
+            return
+        if code == "kural_yok":
+            if messagebox.askyesno(
+                "Güvenlik duvarı",
+                "Ağ panelinin açılması için Windows Güvenlik Duvarı'nda izin kuralı gerekiyor; kural kurulana kadar ağ paneli açılmaz (panel yalnız bu bilgisayardan kullanılır).\n\nKural şimdi kurulsun mu?\n\n" + FIREWALL_UAC_NOTE + "\n\n" + FIREWALL_WINDOWS_ALERT_NOTE,
+                parent=self,
+            ):
+                self._start_firewall_change("kur")
+        elif code == "kural_farkli":
+            if messagebox.askyesno(
+                "Güvenlik duvarı",
+                f"{getattr(view, 'text', '')}\n\nKural şimdi güncellensin mi?\n\n" + FIREWALL_UAC_NOTE,
+                parent=self,
+            ):
+                self._start_firewall_change("kur")
+        elif code == "kural_gereksiz":
+            if messagebox.askyesno(
+                "Güvenlik duvarı",
+                "Panel artık okul ağına açık değil ama güvenlik duvarı kuralı duruyor.\n\nKural şimdi kaldırılsın mı?\n\n" + FIREWALL_UAC_NOTE,
+                parent=self,
+            ):
+                self._start_firewall_change("kaldir")
+
+    def _install_firewall(self) -> None:
+        if messagebox.askokcancel("Güvenlik duvarı kuralı", "Windows Güvenlik Duvarı'na panel için izin kuralı yazılacak.\n\n" + FIREWALL_UAC_NOTE, parent=self):
+            self._start_firewall_change("kur")
+
+    def _remove_firewall(self) -> None:
+        if messagebox.askokcancel("Güvenlik duvarı kuralı", "Panelin güvenlik duvarı kuralı kaldırılacak; ağdaki cihazlar panele ulaşamaz.\n\n" + FIREWALL_UAC_NOTE, parent=self):
+            self._start_firewall_change("kaldir")
+
+    def _start_firewall_change(self, action: str) -> None:
+        try:
+            if action == "kur":
+                result = self.controller.firewall_install()  # type: ignore[attr-defined]
+            else:
+                result = self.controller.firewall_remove()  # type: ignore[attr-defined]
+        except Exception as exc:
+            messagebox.showerror("Güvenlik duvarı", f"İşlem başlatılamadı ({type(exc).__name__}).", parent=self)
+            return
+        if not bool(getattr(result, "ok", False)):
+            messagebox.showwarning("Güvenlik duvarı", str(getattr(result, "message", "İşlem yapılamadı.")), parent=self)
+            self._load_firewall(True)
+            return
+        # Yükseltilmiş süreç beklenmez: sonuç birkaç saniye boyunca yeniden sorgulanır.
+        self.firewall_label.configure(text=str(getattr(result, "message", "")), text_color=MUTED)
+        self._fw_goal = action
+        self._fw_rechecks = list(self.FIREWALL_RECHECK_MS)
+        self._schedule_firewall_recheck(first=True)
+        if self._on_change is not None:
+            self._on_change()
+
+    def _schedule_firewall_recheck(self, *, first: bool = False) -> None:
+        if not self._firewall_async:
+            self._load_firewall(True)
+            return
+        delay = 600 if first else (self._fw_rechecks.pop(0) if self._fw_rechecks else None)
+        if delay is None:
+            return
+        self.after(delay, lambda: self._load_firewall(True) if self.winfo_exists() else None)
+
+    def _follow_firewall(self, code: str) -> None:
+        goal = self._fw_goal
+        reached = (goal == "kur" and code == "uygun") or (goal == "kaldir" and code in ("gerekmez", "kural_yok"))
+        if reached:
+            self._fw_goal = None
+            self._fw_rechecks = []
+            self._render()
+            if self._on_change is not None:
+                self._on_change()
+            return
+        if self._firewall_async and self._fw_rechecks:
+            self._schedule_firewall_recheck()
+            return
+        self._fw_goal = None
+        self.firewall_label.configure(
+            text=f"{self.firewall_label.cget('text')}\nİşlem tamamlanmadı: Windows izin penceresinde “Evet” seçilmemiş olabilir. “Yeniden denetle”ye basın ya da işlemi yineleyin.",
+            text_color=WARNING_TEXT,
+        )
+
+    def _show_firewall_guide(self) -> None:
+        guide = str(getattr(self._fw_view, "instructions", "") or "")
+        if not guide:
+            return
+        window = SafeModalToplevel(self)
+        window.title("Okul Zili — Güvenlik duvarı yönergesi")
+        apply_window_icon(window)
+        card = _dialog_card(window, 720, 460)
+        card.grid_rowconfigure(1, weight=1)
+        header = ctk.CTkFrame(card, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew")
+        _dialog_title(header, "Güvenlik duvarı yönergesi", "Okul Zili bu bilgisayarda güvenlik duvarına dokunmaz; komutu bilgisayarın yöneticisi çalıştırır.")
+        box = ctk.CTkTextbox(card, wrap="word", fg_color=SURFACE_ALT, text_color=INK, border_width=1, border_color=BORDER, corner_radius=12, font=ctk.CTkFont("Consolas", 12))
+        box.grid(row=1, column=0, sticky="nsew", padx=26, pady=(0, 10))
+        box.insert("end", guide)
+        box.configure(state="disabled")
+        _secondary_button(card, "Kapat", window.destroy, 100).grid(row=2, column=0, sticky="e", padx=26, pady=(0, 22))
+
+    # --- parola, kapı, giriş kilidi, aç/kapat --------------------------------
 
     def _reset_login_lock(self) -> None:
         if self.controller.reset_login_throttle():  # type: ignore[attr-defined]
@@ -2011,7 +2551,8 @@ class PanelSettingsDialog(SafeModalToplevel):
             messagebox.showerror("Yerel panel", str(exc), parent=self)
             return
         self.port_var.set("")
-        self._changed()
+        # Kapı değişti: güvenlik duvarı kuralı eski kapıda kaldıysa güncelleme önerilir.
+        self._changed(firewall_prompt=True)
 
     def _change_password(self) -> None:
         dialog = PanelPasswordDialog(
@@ -2029,20 +2570,14 @@ class PanelSettingsDialog(SafeModalToplevel):
             self._changed()
 
     def _toggle(self) -> None:
-        target = not bool(getattr(self._state(), "enabled", False))
-        if target and not messagebox.askyesno(
-            "Yerel paneli aç",
-            "Yerel panel açılsın mı?\n\n"
-            "• Panel yalnız bu bilgisayarın tarayıcısından açılır; okul ağındaki başka cihazlar erişemez.\n"
-            "• Panel parolasını bilen kişi zil çalabilir, sesi durdurabilir, bugünü sessize alabilir ve sonraki zili erteleyebilir.\n"
-            "• Tören, tatbikat ve ikaz sesleri panelden çalınamaz.\n"
-            "• Kullanmadığınız dönemde paneli kapatın.",
-            parent=self,
-        ):
+        state = self._state()
+        target = not bool(getattr(state, "enabled", False))
+        if target and not messagebox.askyesno("Yerel paneli aç", open_confirmation(state), parent=self):
             return
         try:
             self.controller.set_enabled(target)  # type: ignore[attr-defined]
         except (ValueError, RuntimeError) as exc:
             messagebox.showerror("Yerel panel", str(exc), parent=self)
             return
-        self._changed()
+        # Ağ açıldıysa kuralı kurma, kapandıysa kaldırma önerilir.
+        self._changed(firewall_prompt=True)

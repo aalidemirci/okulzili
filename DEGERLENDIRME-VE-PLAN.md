@@ -510,8 +510,10 @@ fiilen ölü kod) kaldırılması; yönetici oturumu için otomatik kilit süres
 arayüzü", "tamamen çevrimdışı metinden sese anons") için ön değerlendirme.
 PLAN.md bu fazı "ayrı tehdit modeli, yetkilendirme ve lisans incelemesi"
 şartına bağlar; bu bölüm o incelemenin kaydıdır. **Faz 9 ve Faz 10
-uygulandı (28.11.2026; Faz 10 çalışma ağacında, henüz commit edilmedi);
-Faz 11–12 henüz uygulanmadı.**
+uygulandı (28.11.2026). Faz 11'in kodu ve belgeleri yazıldı (28.11.2026;
+çalışma ağacında, henüz commit edilmedi, sürüm yükseltilmedi; gerçek ağda,
+gerçek UAC ve güvenlik duvarı kuralıyla denenmedi — ayrıntı Faz 11
+başlığında). Faz 12 henüz uygulanmadı.**
 
 **Yöntem:** 250 birim testi (Python 3.12, tamamı geçti, 68 sn). Dört
 denetçi mevcut kodu (ses, zamanlayıcı/durum, arayüz köprüsü/yetki,
@@ -734,6 +736,10 @@ Bilerek YAPILMAYANLAR ve açık kalanlar:
   kilidini sıfırla" vardır. Günde 20'den az hatalı deneme kritik uyarı
   üretmez (yalnız günlükte görünür). Çerez kapıya göre ayrılmıyor;
   bağlantı şifresiz.
+- **Faz 11'de ele alındı (28.11.2026):** adres başı bağlantı sınırı (4),
+  adresin yalnız kendini kilitlemesi ve "tanınan adres" muafiyeti aşağıdaki
+  11.1/K6 maddesindedir; parola denetim listesi ağ erişimine göre yeniden
+  DEĞERLENDİRİLMEDİ (açık kaldı). Özgün not:
 - **Faz 11'den önce ele alınacak (inceleme notu):** adres başı bağlantı
   sınırı; giriş beklemesinin yalnız adrese bağlı olması (NAT/ortak adres
   arkasında bir kişi herkesi bekletir — ek etken ya da daha düşük tavan);
@@ -768,18 +774,40 @@ Bilerek YAPILMAYANLAR ve açık kalanlar:
 
 ### Faz 11 — Yerel ağa açma
 
-- [ ] **11.1** Erişim kapsamı (üç durumlu ayar): **Yalnız bu bilgisayar**
+**Durum (28.11.2026):** kod ve belgeler yazıldı; tam test paketi Python 3.12
+(Windows) ile geçiyor. `[x]` "kod yazıldı ve otomatik testle sınandı"
+demektir; aşağıdaki "Doğrulanmayanlar" listesi kapanmadan sürüm
+yayımlanmaz.
+
+- [x] **11.1** Erişim kapsamı (üç durumlu ayar): **Yalnız bu bilgisayar**
   (varsayılan) · **Yalnız listedeki adresler** (tek adres ya da alt ağ;
-  boş listeyle kaydedilemez) · **Yerel ağdaki tüm cihazlar**. IP
-  sınırlaması isteğe bağlıdır, parolanın yerine geçmez. Özel ağ dışı
-  adresler her kipte reddedilir; bu kuralı kapatan ayar yoktur. Yalnız
-  soketin karşı adresi kullanılır, iletim başlıkları yok sayılır.
-- [ ] **11.2** Bağlanma: yöneticinin seçtiği tek IPv4 arayüzü; adres
-  kaybolursa panel kapalı kalır ve uyarır (`0.0.0.0`'a düşmez).
-- [ ] **11.3** Risk bilgilendirmesi: paneli yalnız yerel yönetici açar;
-  açarken aşağıdaki maddeler gösterilir, onay zamanı günlüğe yazılır,
-  metin sürümü değişince yeniden onay istenir. Aynı metin KULLANIM.md'de
-  yer alır.
+  boş listeyle kaydedilemez; en çok 64 girdi) · **Yerel ağdaki tüm
+  cihazlar**. IP sınırlaması isteğe bağlıdır, parolanın yerine geçmez. Özel
+  ağ dışı adresler her kipte reddedilir; bu kuralı kapatan ayar yoktur.
+  Yalnız soketin karşı adresi kullanılır, iletim başlıkları yok sayılır;
+  IPv6 dinlenmez. Karar: "özel ağ" yalnız 10/8, 172.16/12, 192.168/16'dır;
+  169.254/16 (otomatik adres) istemci, liste girdisi ve bağlanma adresi
+  olarak reddedilir. Giriş sınırı ağa göre yeniden tasarlandı (adres başı
+  bekleme; adres yalnız kendini kilitler; ağ kilidi tanınan adresleri ve bu
+  bilgisayarı etkilemez; adres başı 4, ağ toplamı 12, toplam 16 bağlantı).
+  `uzak-erisim.json` şema 2; şema 1 kayıpsız okunur.
+- [x] **11.2** Bağlanma: yöneticinin seçtiği tek IPv4 arayüzü + her zaman
+  127.0.0.1; adres kaybolursa ağ dinleyicisi kapanır, yerel dinleyici sürer,
+  kritik uyarı çıkar ve 30 sn aralıkla yeniden denenir (`0.0.0.0`'a
+  düşmez). `Host` izin listesi dinleyiciye göre.
+- [x] **11.3** Risk bilgilendirmesi: paneli yalnız yerel yönetici açar;
+  kapsam yerelden çıkarılırken aşağıdaki dokuz madde gösterilir ve açık
+  onay istenir; onay (metin sürümü + zaman) `uzak-erisim.json`'a ve olay
+  günlüğüne yazılır, metin sürümü değişince panel yerele düşer ve yeniden
+  onay istenir. Aynı metin KULLANIM.md'dedir (eşitlik
+  `tests/test_panel_docs.py` ile sınanır; tek kaynak
+  `remote_access.RISK_ITEMS`). Onay denetim izine ayrı olayla
+  (`panel_risk_onayi`, metin sürümüyle) yazılır. İnceleme sonrası
+  (29.11.2026) 6. madde daraltıldı: "okul ağı dışından gelen bağlantılar
+  her durumda reddedilir" cümlesi port yönlendirmenin zararsız olduğu
+  izlenimini veriyordu (kaynak adresini çeviren modem/çift NAT/VPN'de
+  bağlantı okul içinden gelmiş görünür). Sürüm yayımlanmadığı için metin
+  sürümü 1 kaldı.
   - Bu özellik zil bilgisayarını okul ağındaki cihazlara açar; kapalıyken
     uygulama hiçbir bağlantı kabul etmez.
   - Bağlantı şifresizdir; aynı ağdaki teknik bilgisi olan biri parolayı
@@ -791,28 +819,145 @@ Bilerek YAPILMAYANLAR ve açık kalanlar:
     edilebilir.
   - Zil bilgisayarına ve izinli bilgisayarlara sabit adres verin (DHCP
     rezervasyonu); adres değişirse hem yer imi hem liste bozulur.
-  - Modemde port yönlendirme yapmayın; panel internete açılmaz.
+  - Modemde port yönlendirme yapmayın; uygulama internet adreslerini
+    reddeder ama yönlendiren bazı cihazlar bağlantıyı okul içinden
+    geliyormuş gibi gösterir.
   - Anonsta öğrencinin adını bir olayla birlikte anmayın; metin tüm
     okula yayınlanır.
   - Panel parolasını tarayıcıya kaydetmeyin; ortak bilgisayarda işiniz
     bitince çıkış yapın; görev değişikliğinde parolayı değiştirin.
   - Kullanmadığınız dönemde paneli kapatın; güncellemeleri izleyin.
-- [ ] **11.4** Güvenlik duvarı kuralını uygulama yazar/siler
-  (`--guvenlik-duvari-kur` / `-kaldir`; Özel/Etki alanı profili, yerel alt
-  ağ); kaldırıcı siler; sistem kontrolünde "panel açık ama kural yok" ve
-  tersi satırı.
-- [ ] **11.5** Yerel görünürlük: kalıcı "Ağ paneli AÇIK" rozeti, panel
-  adresi kutusu, son uzak eylem satırı, tepsi bildirimi, tek tıkla
-  kapatma, "tüm oturumları kapat".
-- [ ] **11.6** Denetim izi ayrı dosyada; anons metni ve parola yazılmaz;
-  dışa aktarımda adres maskelenir.
-- [ ] **11.7** Yayın kapısı: sınav penceresi, tören ve "bugün zil çalma"
-  sırasında varsayılan ret; sonraki zile sığmayan anons için uyarı; tören
-  çalarken durdurmaya ayrı onay; okul saati dışında yalnız durum.
-- [ ] **11.8** Belgeler: MIMARI "Ağ kullanımı" (giden/gelen tabloları),
-  GEREKSINIM yeni kimlikler, CLAUDE.md, README, KULLANIM (panel bölümü +
-  yazdırılabilir tek sayfa), SORUN-GIDERME, SAHA-KABUL (kapalıyken dinleyen
-  kapı yok; öğrenci ağından erişim denemesi), SECURITY.md, site metinleri.
+- [x] **11.4** Güvenlik duvarı kuralını uygulama yazar/siler
+  (`--guvenlik-duvari-kur <kapı>` / `--guvenlik-duvari-kaldir`; Özel/Etki
+  alanı profili, yerel alt ağ, TCP, panelin kapısı, çalışan program);
+  arayüz yükseltilmiş alt süreç başlatır; kaldırıcı siler; sistem
+  kontrolünde "panel açık ama kural yok" ve tersi satırı; Linux'ta yalnız
+  yönerge. İnceleme sonrası (29.11.2026): **önce kural, sonra dinleyici**
+  — Windows'ta ağ dinleyicisi kural kesin olarak uygun olmadan açılmaz
+  (Windows'un kendi "Güvenlik Uyarısı" penceresi ve onun yazacağı geniş ya
+  da engelleyen kurallar oluşmasın); devre dışı / "engelle" / giden yönlü
+  kural "uygun" sayılmaz; sorgu arayüz iş parçacığında çalışmaz. **K7'den
+  bilinçli sapma:** "kapı değişince kural güncellenir" maddesi kendiliğinden
+  yapılamaz (kural yazmak her seferinde Windows yönetici izni ister);
+  uygulanan: kapı değişince ağ dinleyicisi kapanır, pencere güncellemeyi
+  önerir, izin verilince yeni kapıda açılır — eski kapıda panel açık kalıp
+  kural eski kapıda bekleyemez. **Doğrulanmadı:** gerçek UAC, gerçek
+  `netsh add/delete`, kaldırıcı, gerçek Türkçe `netsh` çıktısındaki
+  etkin/yön/eylem sözcükleri ve "eşleşen kural varken Windows uyarı
+  penceresi çıkmaz" varsayımı (yalnız sahte alt süreçle sınandı).
+  **Yapılmadı:** program adına Windows'un yazdığı başka adlı kuralların
+  (geniş izin / engelleme) sorgulanıp uyarılması — SORUN-GIDERME'de elle
+  silme yolu anlatıldı; otomatik algılama `netsh … show rule name=all`
+  çıktısının (yüzlerce kural, yerelleştirilmiş) güvenilir ayrıştırılmasını
+  gerektirir, sahadaki gözleme göre karar verilecek.
+- [x] **11.5** Yerel görünürlük: kalıcı "Ağ paneli AÇIK" rozeti, panel
+  adresi kutusu, son uzak eylem satırı, ilk uzak girişte uyarı ve tepsi
+  bildirimi, tek tıkla kapatma, "tüm oturumları kapat". İnceleme sonrası
+  (29.11.2026): son uzak eylem satırı şeridin ikinci satırına alındı ve
+  sonuç başa yazıldı (dar pencerede kesilmiyor); aynı saniyede giren iki
+  adres ayrı ayrı bildiriliyor; tek ağ kartlı bilgisayarda kablo çekilince
+  adres kaybı algılanıyor ("okunamadı" ile "adres yok" ayrıldı).
+  **Doğrulanmadı:** gerçek ekranda (1366×768) gözle denetlenmedi; gerçek
+  kablo çekme denenmedi.
+- [x] **11.6** Denetim izi ayrı dosyada (`denetim-izi.jsonl`, 1 MB × 3
+  kuşak); parola ve serbest metin yazılmaz; dışa aktarımda adres
+  maskelenir; yedeğe girmez, geri yüklemeyle ezilemez. İnceleme sonrası
+  (29.11.2026): kimliği doğrulanmamış kayıtlar (bağlantı/istek retleri,
+  başarısız girişler) AYRI dosyaya (`denetim-izi.jsonl.ret`, 500 KB × 2)
+  alındı — ağdaki kimliksiz bir cihazın ret seli giriş/eylem kaydını
+  14–28 saatte silebiliyordu; aynı kayıt saatte en çok 12 kez yazılıyor
+  (fazlası özet satırı); ret kaydı kaynak adresini, ayar kaydı kapsamı /
+  ağ adresini / liste satır sayısını taşıyor; risk onayı ayrı olay
+  (`panel_risk_onayi`); dışa aktarım kodları Türkçeye çeviriyor. **Bilinen
+  sınır:** parolayı bilen biri farklı eylem/sonuç birleşimlerini günlerce
+  yineleyerek ana dosyayı yine yaşlandırabilir; "şu kadar gün saklanır"
+  güvencesi verilmiyor (belgelerden "daha uzun süre saklanan" cümlesi
+  çıkarıldı).
+- [ ] **11.7** Yayın kapısı — **kısmen yapıldı.** Yapılan: panelden zil
+  çalma "bugün zil çalma" açıkken, sınav penceresinde, korunan (tören /
+  tatbikat / planlı anons) yayın çalarken ve okul saati dışında (ilk
+  olaydan 60 dk önce … son olaydan 60 dk sonra) gerekçeli reddedilir;
+  durum ve "sesi durdur" açık kalır; panel sayfası düğmeleri kapalı ve
+  gerekçeli gösterir. Tören çalarken durdurma zaten Faz 10'dan beri
+  panelden yapılamıyor (onay ve yönetici rolü ister; panel ikisini de
+  gönderemez). **Yapılmayan:** "sonraki zile sığmayan anons için uyarı"
+  (serbest anons Faz 12'nin işi; panelde süresi hesaplanacak anons yok);
+  "zilleri duraklat" durumu kapıya dâhil değil; sınav bitiş anonsundan
+  sonra pay yok. İnceleme sonrası (29.11.2026) iki açık kapatıldı: (1)
+  zil bilgisayarının açtığı "bugün zil çalma" panelden kaldırılamıyor
+  (kapı iki istekle aşılıyordu; panel yalnız kendi açtığını kaldırabilir);
+  (2) sınav penceresi ertelemeyi hesaba katıyor (ertelenen bitiş anonsu
+  çalana kadar sınav sürer). **Proje sahibine bırakılan:** panelden sınav
+  anonsu ertelemenin tümüyle yasaklanması (şimdi erteleme sınırları içinde
+  serbest; pencereyi uzatır, kısaltmaz).
+- [ ] **11.8** Belgeler — **site metinleri dışında yapıldı.** Yapılan:
+  MIMARI "Ağ kullanımı" (giden/gelen tabloları, "Yerel ağa açma", bilinen
+  sınırlar), GEREKSINIM (OZ-NET-LAN-001…021), CLAUDE.md, README, KULLANIM
+  ("Yerel ağ paneli" bölümü + yazdırılabilir tek sayfa), SORUN-GIDERME,
+  SAHA-KABUL ("Yerel ağ paneli": kapalıyken dinleyen kapı yok; öğrenci
+  ağından erişim denemesi), SECURITY.md, SURUM-NOTLARI. **Yapılmayan:**
+  okulapp.org site metinleri (kılavuz sayfası, tanıtım) — sürüm
+  yayımlanırken, sürüm rutininin 6. adımıyla birlikte yapılacak.
+
+**Doğrulanmayanlar (sürümden önce kapanmalı):**
+
+- Gerçek ağ adresinde dinleme, başka bilgisayardan gerçek bağlantı,
+  öğrenci/misafir ağından erişim denemesi (SAHA-KABUL "Yerel ağ paneli").
+- Gerçek UAC onayı, gerçek `netsh add/delete`, standart kullanıcı
+  hesabında yükseltme, "Ortak" ağ profili davranışı, kaldırıcının kuralı
+  silmesi.
+- Pencerelerin gerçek ekranda görünümü (yalnız gizli pencereyle sınandı);
+  panel sayfasının gerçek tarayıcıda görünümü.
+- `--arayuz-kontrol`, PyInstaller / `build.ps1` zinciri ve paketli exe
+  üzerinde `--panel-kontrol` (yalnız kaynaktan koşuldu).
+- Python 3.10 / 3.11 ve Linux'ta test koşusu (yalnız Windows + 3.12'de
+  koşuldu; CI'da görülecek).
+- Tam test paketinin süresi ~160 sn'den ~350 sn'ye çıktı; nedeni
+  ölçülmedi.
+- "Önce kural, sonra dinleyici" sırasının dayandığı Windows davranışı
+  (eşleşen izin kuralı varken "Güvenlik Uyarısı" penceresi çıkmaz; kural
+  yokken çıkar) ve tek ağ kartlı bilgisayarda kablo çekilince adresin
+  tablodan düşmesi/işaretlenmesi: ikisi de bu geliştirme ortamında
+  denenemedi (127.0.0.1 dışında dinlemek ve kural yazmak yasak) —
+  SAHA-KABUL C, D ve G adımlarına eklendi.
+
+**Faz 11 incelemesinden Faz 12'ye / proje sahibine kalan notlar
+(29.11.2026):**
+
+- **24 saatlik ağ kilidi (K6):** dört adreslik tek patlamadan sonra 24
+  saat boyunca masum bir kullanıcının tek yazım hatası tanınmayan bütün
+  adresleri 5 dk kilitliyor; uygulama her sabah yeniden başladığında
+  "tanınan" küme boş. Belgeler ve uyarı/giriş iletileri bunu artık doğru
+  anlatıyor. Önerilen "kilit başına her tanınmayan adrese tek doğrulama
+  hakkı" iyileştirmesi **uygulanmadı**: adres değiştiren saldırgana kilit
+  başına sınırsız tahmin verir (K6-c'yi boşaltır). Alternatifler (tanınan
+  kümeyi diske yazmak, "liste" kipinde listedeki adresleri ağ kilidinden
+  muaf tutmak) K6'yı değiştirir; proje sahibinin kararı.
+- **Denetim izi saklama süresi:** boyut sınırlı döndürme "en az N gün"
+  güvencesi vermez; istenirse tarih bazlı arşiv ya da günlük özet dosyası
+  ayrı bir iş.
+- **Faz 12 (anons):** yayın kapısı ve "KALDIR" kuralı serbest anons için de
+  geçerli olmalı; anons metni denetim izine yazılmaz (alan izin listesi
+  ve `tekrar` özeti buna göre tasarlandı).
+
+**Faz 11 son denetim (29.11.2026) — kapatılan bulgular:**
+
+- Windows uyarı penceresi notu: "İptal'e basın; dar kuralı Okul Zili kurar"
+  güvencesi kaldırıldı. Not artık İptal'in de bir engelleme kuralı yazdığını
+  ve SORUN-GIDERME 8'e göre silinmesi gerektiğini söylüyor; kural uygunken
+  kart aynı ipucunu gösteriyor. Metin KULLANIM/SORUN-GIDERME ile testle
+  eşleniyor.
+- Denetim izi: dışa aktarım iki dosyanın tamamını aktarıyor (eski 10.000
+  sınırı ret seliyle kimlikli kayıtları düşürüyordu); "son uzak eylem"
+  yeniden açılışta yalnız ana dosyadan bulunuyor.
+- Ağ profili kapısı: seçili adresin ağı Windows'ta "Ortak" ise ağ
+  dinleyicisi açılmıyor (arayüz başına PowerShell profil sorgusu, arka
+  planda, 120 sn önbellek); okunamazsa engel yok, kartta uyarı. SAHA-KABUL D
+  adımına "Ortak'ta uyarı penceresi çıktı mı" eklendi. **Doğrulanmadı:**
+  profil sorgusunun kısıtlı (AppLocker/ConstrainedLanguage) ortamlarda
+  çalışması ve gerçek Ortak ağda pencerenin çıkmadığı (sahada).
+- Uzak "sessize almayı kaldır": denetim + yazım tek kilit altında
+  (`BellService._mute_lock`); araya giren yerel sessize alma silinmiyor.
 
 ### Faz 12 — Metinden sese anons (ayrı ayar, varsayılan kapalı)
 
@@ -838,6 +983,33 @@ ayrı hesaplar mı; durdur/sustur/ertele ilk sürümde sunulsun mu; telefon
 erişimi; süreli açma (gün sonu / 30 gün / süresiz); kendinden imzalı TLS
 (ileri sürüm); Faz 9'un ayrı bir düzeltme sürümü (0.9.2) olarak mı, panelle
 birlikte (0.10.0) mi yayımlanacağı.
+
+**Faz 11'de uygulanan varsayılan seçimler (proje sahibi onaylamadı;
+değiştirilebilir, kod bu seçimlerle yazıldı):**
+
+- **Tek ortak panel parolası** sürer; görev etiketli ayrı hesap yok, panel
+  rolü sabit "nöbetçi". Sonucu: denetim izi kişiyi değil adresi gösterir.
+- **TLS yok** (ertelendi): bağlantı şifresizdir; risk bilgilendirmesinin
+  2. maddesinde ve belgelerde yazılıdır.
+- **Telefon için ayrı tasarım yok** (ertelendi): okul içi adresteki bir
+  telefon sayfayı açabilir ama sayfa telefona göre tasarlanmadı.
+- **Süreli açma yok** (ertelendi): panel yönetici kapatana kadar açık
+  kalır; kalıcı rozet ve risk maddesi 9 bunu hatırlatır.
+- **Durdur / sustur / ertele panelde sunuluyor** (Faz 10'daki gibi);
+  tören/ikaz yayını panelden durdurulamaz.
+- **169.254.x.x (otomatik adres) hiçbir rolde kabul edilmez**; "özel ağ"
+  yalnız 10/8, 172.16/12, 192.168/16'dır.
+- **Okul saati payı 60 dakikadır** (ilk zilden önce / son zilden sonra);
+  zil programı olmayan günde panelden zil çalınamaz.
+- **Yayın kapısı zil bilgisayarının kendi tarayıcısındaki panel için de
+  geçerlidir** (yalnız uygulama penceresi ve tepsi muaftır).
+- **Kimliği bilinmeyen yayın korunan yayın sayılır** (panel `mesgul`
+  yerine `kapi_korunan_yayin` alır).
+- **Güvenlik duvarı kuralı kendiliğinden yazılmaz/güncellenmez**; her
+  değişiklik yöneticiye sorulur ve Windows izin penceresi ister.
+
+Karar hâlâ proje sahibinde: sürüm numarası (0.9.2 mi 0.10.0 mı), yukarıdaki
+ertelenenlerin hangi sürümde ele alınacağı.
 
 ---
 

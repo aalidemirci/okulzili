@@ -10,6 +10,7 @@ import tempfile
 from typing import Callable
 import zipfile
 
+from .audit_trail import FILE_NAME as AUDIT_TRAIL_FILE_NAME
 from .config import ConfigError, ensure_current_schema
 from .defaults import with_default_sounds
 from .domain import SchoolConfig
@@ -39,11 +40,45 @@ def _is_panel_settings_path(relative: str) -> bool:
     return any(part.strip().casefold().startswith(prefix) for part in parts)
 
 
+def _is_audit_trail_path(relative: str) -> bool:
+    """Yol, denetim izi dosyasını (``denetim-izi.jsonl``) ya da bir kuşağını gösteriyor mu.
+
+    Denetim izi paylaşım yedeğine girmez, geri yüklemeyle de değişmez
+    (Faz 11.6): yedek başka okula taşınır ve elle hazırlanmış bir yedek
+    "kim, ne yaptı" kaydını silebilir ya da uydurma kayıtla değiştirebilirdi.
+    Panel ayar dosyasıyla aynı yaklaşım: harf duyarsız ad öneki; döndürülen
+    kuşaklar (``.1``, ``.2``) ve sondaki nokta/boşluk yazımları da kapsanır.
+    """
+    prefix = AUDIT_TRAIL_FILE_NAME.casefold()
+    parts = PurePosixPath(relative.replace("\\", "/")).parts
+    return any(part.strip().casefold().startswith(prefix) for part in parts)
+
+
+def _is_protected_path(relative: str) -> bool:
+    return _is_panel_settings_path(relative) or _is_audit_trail_path(relative)
+
+
 def _is_same_file(first: Path, second: Path) -> bool:
     try:
         return first.exists() and second.exists() and first.samefile(second)
     except OSError:
         return False
+
+
+def _protected_files(data_dir: Path) -> list[Path]:
+    """Veri dizininde yedekle taşınmayan dosyalar: panel ayarı ve denetim izi kuşakları."""
+    found = [data_dir / REMOTE_ACCESS_FILE_NAME, data_dir / AUDIT_TRAIL_FILE_NAME]
+    try:
+        found.extend(
+            item for item in data_dir.iterdir() if _is_audit_trail_path(item.name)
+        )
+    except OSError:
+        pass
+    return found
+
+
+def _resolves_to_protected_file(path: Path, data_dir: Path) -> bool:
+    return any(_is_same_file(path, protected) for protected in _protected_files(data_dir))
 
 
 def _digest(data: bytes) -> str:
@@ -56,11 +91,10 @@ def export_bundle(config: SchoolConfig, data_dir: Path, destination: Path) -> No
     }
     for relative in sorted(set(config.sounds.values())):
         path = data_dir / relative
-        if _is_panel_settings_path(relative) or _is_same_file(
-            path, data_dir / REMOTE_ACCESS_FILE_NAME
-        ):
-            # Ses listesi (elle düzenlenmiş ayar) panel dosyasını gösterse bile
-            # parola özeti yedeğe girmez.
+        if _is_protected_path(relative) or _resolves_to_protected_file(path, data_dir):
+            # Ses listesi (elle düzenlenmiş ayar) panel dosyasını ya da
+            # denetim izini gösterse bile parola özeti ve denetim kayıtları
+            # yedeğe girmez.
             continue
         if path.is_file():
             archive_name = PurePosixPath("dosyalar") / PurePosixPath(
@@ -120,6 +154,11 @@ def import_bundle(
                         "Yedekte panel ayar dosyası bulundu; bu dosya yedekle taşınmaz. "
                         "Yedek geri yüklenmedi."
                     )
+                if _is_audit_trail_path(name):
+                    raise BackupError(
+                        "Yedekte denetim izi dosyası bulundu; bu dosya yedekle taşınmaz. "
+                        "Yedek geri yüklenmedi."
+                    )
             manifest = json.loads(archive.read("manifest.json"))
             if int(manifest.get("format", 0)) != 1:
                 raise BackupError("Desteklenmeyen yedek biçimi.")
@@ -172,8 +211,8 @@ def import_bundle(
                 relative = path.relative_to(staging)
                 destination = data_dir / relative
                 # Ad denetimini aşan bir yazım (ör. kısa 8.3 adı) yine de panel
-                # ayar dosyasına çözülüyorsa geri yükleme durur.
-                if _is_same_file(destination, data_dir / REMOTE_ACCESS_FILE_NAME):
+                # ayar dosyasına ya da denetim izine çözülüyorsa geri yükleme durur.
+                if _resolves_to_protected_file(destination, data_dir):
                     raise BackupError("Yedekte güvenli olmayan dosya yolu bulundu.")
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 previous: Path | None = None

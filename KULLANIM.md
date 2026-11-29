@@ -97,21 +97,187 @@ Okul Zili haftada en çok bir kez, internet varsa, `okulapp.org`'dan yalnız en 
 
 ## Yerel panel
 
-Yerel panel, zil bilgisayarının **kendi tarayıcısında** açılan küçük bir kontrol sayfasıdır: öğrenci/öğretmen/teneffüs/blok geçiş zili ve kayıtlı anonsu çalar, sesi durdurur, **Bugün zil çalma**yı açıp kapatır ve sonraki zili 5 dakika erteler. Sayfada okul adı, zil bilgisayarının saati, sonraki zil ve o an çalan yayın görünür.
+Yerel panel, tarayıcıda açılan küçük bir kontrol sayfasıdır: öğrenci/öğretmen/teneffüs/blok geçiş zili ve kayıtlı anonsu çalar, sesi durdurur, **Bugün zil çalma**yı açıp kapatır ve sonraki zili 5 dakika erteler. Sayfada okul adı, zil bilgisayarının saati, sonraki zil ve o an çalan yayın görünür.
 
-- **Bu sürümde panel yalnız zil bilgisayarının kendisinden açılır** (`http://127.0.0.1:8765`). Okul ağındaki başka bilgisayar, telefon ya da akıllı tahta panele erişemez. Varsayılan olarak **kapalıdır**; kapalıyken uygulama hiçbir bağlantı kabul etmez.
-- **Açmak için:** yönetici profiliyle **Yönetim → Yerel panel** bölümüne girin. Önce **Parola belirle** ile panel parolasını tanımlayın, sonra **Paneli aç**a basın. Panel açıkken üst çubukta **Yerel panel AÇIK** rozeti durur; **Sistem kontrolü** sayfasında "Yerel panel" satırı adresi gösterir. Kapatmak için aynı pencerede **Paneli kapat**.
+- Panel varsayılan olarak **kapalıdır**; kapalıyken uygulama hiçbir bağlantı kabul etmez.
+- Açıldığında varsayılan olarak **yalnız zil bilgisayarının kendi tarayıcısından** açılır (`http://127.0.0.1:8765`). Okul ağındaki başka bir bilgisayardan kullanmak isterseniz aşağıdaki **Yerel ağ paneli** bölümündeki adımları izleyin; bu ayrı bir karardır ve ayrı bir onay ister.
+- **Açmak için:** yönetici profiliyle **Yönetim → Yerel panel** bölümüne girin. Önce **Parola belirle** ile panel parolasını tanımlayın, sonra **Paneli aç**a basın. Panel açıkken üst çubukta **Yerel panel AÇIK** rozeti ve sayfaların üstünde panel şeridi durur; **Sistem kontrolü** sayfasında "Yerel panel" satırı adresi gösterir. Kapatmak için aynı pencerede ya da şeritteki **Paneli kapat**.
 - **Parola kuralları:** en az 10 karakter; yalnız rakamlardan oluşamaz; en az dört farklı karakter içermelidir; yönetici/nöbetçi/görüntüleme PIN'leriyle aynı olamaz; kolay tahmin edilen parolalar (okul adı, "parola"/"password" gibi yaygın sözcükler ve bunların `p@ssw0rd` gibi rakam/simgeyle yazımı, `qwerty`, `1qaz2wsx` ya da `123456` gibi klavye ve sayı dizileri, yinelemeler, yalnız yıl eklenmiş sözcükler) kabul edilmez. Bu denetim her zayıf parolayı yakalayamaz; en güvenlisi **Öner** düğmesidir. Yerel PIN panelde kullanılmaz, panel parolası da uygulama girişinde geçmez. **Öner** düğmesi güçlü bir parola üretir ve yalnız o pencerede bir kez gösterir; not alın. Parola değişince açık panel oturumları kapanır. Parolayı tarayıcıya kaydetmeyin.
 - **Panelden yapılamayanlar:** İstiklâl Marşı, saygı duruşu, sınav anonsları, tatbikat ve ikaz sesleri panelden çalınamaz; tören ya da ikaz yayını panelden durdurulamaz; **Zilleri duraklat** panelde yoktur. Bunlar için uygulama penceresini kullanın.
-- Panelde 15 dakika işlem yapılmazsa oturum kapanır; işiniz bitince **Çıkış**a basın. Art arda hatalı parola girilirse (beşinci hatadan sonra) her hatada bekleme süresi uzar: 2 saniyeden başlar, en çok 5 dakikaya çıkar; bekleme sırasında doğru parola da kabul edilmez. Art arda sekizinci hatada uygulama penceresinde **kritik uyarı** çıkar (denemeler sürerse yinelenir). Arada doğru parolayla girilmiş olsa bile son 24 saatte 20 hatalı deneme birikirse ayrı bir **kritik uyarı** çıkar ve o andan sonra her hatalı deneme bütün panel girişlerini 5 dakika kilitler. Beklemeyi ve kilidi kaldırmak için yönetici profiliyle **Yönetim → Yerel panel → Giriş kilidini sıfırla**ya basın. Ziller bunların hiçbirinden etkilenmez.
-- Panelden yapılan her işlem olay günlüğüne "panel" etiketiyle yazılır ve **Olay günlüğü** sayfasında kimin, hangi adresten, neyi, hangi sonuçla yaptığı okunur (ör. `Eylem kaydı: panel (nöbetçi, 127.0.0.1): Zil çal — … — tamam`). Panel girişleri (başarılı ve hatalı) ve çıkışlar da aynı sayfada görünür.
+- **Zil çal düğmeleri ne zaman kapalıdır:** panelden zil çalma şu dört durumda reddedilir; sayfa düğmeleri soluk gösterir ve nedenini yazar: (1) **Bugün zil çalma** açıkken; (2) planlı bir sınav sürerken (hazırlık anonsundan "süre bitti" anonsuna kadar); (3) tören, tatbikat ya da planlı anons yayını çalarken; (4) okul saati dışında — bugünün ilk zilinden 60 dakika öncesi ile son zilinden 60 dakika sonrası arası "okul saati"dir, zil programı olmayan günde (hafta sonu, tatil) panelden zil çalınamaz. Sınavın "süre bitti" anonsu ertelenirse sınav, anons gerçekten çalana kadar sürüyor sayılır. Bu durumlarda da panelden durum görülebilir ve **Sesi durdur** kullanılabilir. **Bugün zil çalma**yı panelden **açabilirsiniz**; **kaldırmak** ise yalnız onu panelden açtıysanız mümkündür: zil bilgisayarından açılan sessize alma panelden kaldırılamaz (düğme soluk görünür ve nedenini yazar), zil bilgisayarından kaldırılır. Zil bilgisayarının kendi penceresi bu kısıtlardan etkilenmez: gerekirse zili oradan çalın.
+- Panelde 15 dakika işlem yapılmazsa oturum kapanır; işiniz bitince **Çıkış**a basın. Art arda hatalı parola girilirse (beşinci hatadan sonra) her hatada bekleme süresi uzar: 2 saniyeden başlar, en çok 5 dakikaya çıkar; bekleme sırasında doğru parola da kabul edilmez. Bu bekleme adrese göredir: tek bir bilgisayardan yapılan hatalı denemeler başka bilgisayardaki kullanıcıyı bekletmez. Aynı adresten art arda sekizinci hatada uygulama penceresinde **kritik uyarı** çıkar (denemeler sürerse yinelenir). Bir adresten son 24 saatte 20 hatalı deneme birikirse (arada doğru giriş yapılmış olsa da) ayrı bir **kritik uyarı** çıkar ve o adresin her yeni hatalı denemesi yalnız o adresi 5 dakika kilitler. **Ağ kilidi** ise birden çok adrese dağılmış denemelere karşıdır ve iki durumda kurulur: (a) birden çok adresten bir dakika içinde 10'dan çok hatalı deneme gelirse; (b) son 24 saatte en az dört ayrı adresten toplam 20 hatalı deneme birikmişse — bu durumda, **henüz beş hata yapmamış herhangi bir adresin tek bir hatalı denemesi (masum bir yazım hatası da olsa)** kilidi yeniden kurar. Ağ kilidi, panele daha önce doğru parolayla girmemiş ağ adreslerinin tümünü 5 dakika kilitler; zil bilgisayarının kendisi ve son 24 saat içinde (uygulama yeniden başlatılmadan) doğru parolayla girmiş bilgisayarlar etkilenmez. Uygulama her yeniden başladığında "daha önce girmiş" bilgisayar listesi boşalır; yani (b) durumu sürerken sabah ilk girişi yapacak kişi de kilide takılabilir. Böyle bir durumda uygulama **kritik uyarı** verir; beklemeyi ve bütün kilitleri kaldırmak için yönetici profiliyle **Yönetim → Yerel panel → Giriş kilidini sıfırla**ya basın, denemeler sizden kaynaklanmıyorsa paneli kapatıp parolayı değiştirin. Ziller bunların hiçbirinden etkilenmez.
+- Panelden yapılan her işlem olay günlüğüne "panel" etiketiyle yazılır ve **Olay günlüğü** sayfasında kimin, hangi adresten, neyi, hangi sonuçla yaptığı okunur (ör. `Eylem kaydı: panel (nöbetçi, 127.0.0.1): Zil çal — … — tamam`). Panel girişleri (başarılı ve hatalı) ve çıkışlar da aynı sayfada görünür. Aynı kayıtlar ayrı bir **denetim izi** dosyasında da tutulur (aşağıda).
 - **Sesi durdur** düğmesi her basışta işlenir. Aynı zil ya da erteleme düğmesine 3 saniye içinde ikinci kez basılırsa ikinci istek yinelenmez (çift tıklama koruması).
 
-Kapı numarası (varsayılan 8765) aynı pencereden değiştirilebilir. Panel ayarı ve parolası yedek dosyasına girmez.
+Kapı numarası (varsayılan 8765) aynı pencereden değiştirilebilir. Panel ayarı, parolası ve denetim izi yedek dosyasına girmez.
+
+## Yerel ağ paneli
+
+Bu bölüm, paneli zil bilgisayarının dışındaki bir bilgisayardan (ör. müdür yardımcısı odası) kullanmak isteyenler içindir. Zorunlu değildir; yapmazsanız panel yalnız zil bilgisayarında kalır.
+
+**Önce bilmeniz gerekenler:** bağlantı şifresizdir; yalnız okulun kendi ağından (10.x.x.x, 172.16–31.x.x, 192.168.x.x adresleri) gelen bağlantı kabul edilir ve bunu değiştiren bir ayar yoktur — yine de modemde port yönlendirme yapmayın: yönlendirme yapan bazı cihazlar internetten gelen bağlantıyı okul içinden geliyormuş gibi gösterir; telefon için ayrı bir tasarım, süreli (kendiliğinden kapanan) açma ve kişiye özel hesap yoktur — herkes aynı panel parolasını kullanır.
+
+### Üç erişim kapsamı
+
+| Seçenek | Kim ulaşır | Ne zaman seçilir |
+|---|---|---|
+| **Yalnız bu bilgisayar** (varsayılan) | Yalnız zil bilgisayarının kendi tarayıcısı | Paneli başka yerden kullanmayacaksanız. En güvenli seçenek. |
+| **Yalnız listedeki adresler** | Adresini yazdığınız bilgisayarlar (ve zil bilgisayarı) | Panel belli bir-iki idari bilgisayardan kullanılacaksa. **Önerilen ağ seçeneği.** |
+| **Yerel ağdaki tüm cihazlar** | Okul ağına bağlı her cihaz giriş sayfasını görür | Yalnız idari ağ öğrenci/misafir ağından ayrıysa düşünün. |
+
+Adres sınırlaması isteğe bağlı bir ek engeldir; parolanın yerine geçmez. Her kapsamda panele girmek için panel parolası gerekir. Zil bilgisayarının kendisi her kapsamda izinlidir. **İzin listesi yalnız "Yalnız listedeki adresler" seçiliyken uygulanır:** "Yerel ağdaki tüm cihazlar" seçiliyken liste kutusu kapalıdır ve listede ne yazarsa yazsın okul ağındaki her cihaz giriş sayfasına ulaşır.
+
+### Adım adım: paneli okul ağına açma
+
+1. **Sabit adres verin.** Modemin/ağ cihazının yönetim sayfasından zil bilgisayarına ve paneli kullanacak bilgisayarlara sabit adres tanımlayın (DHCP rezervasyonu). Adres değişirse hem yer imi hem izin listesi bozulur. (Okul ağını siz yönetmiyorsanız bu adımı ağ sorumlusundan isteyin.)
+2. Zil bilgisayarında yönetici profiliyle **Yönetim → Yerel panel** bölümünü açın. Panel parolası tanımlı değilse pencerenin üstünde "önce panel parolası belirleyin" uyarısı görünür ve **Paneli aç** düğmesi çalışmaz: pencereyi aşağı kaydırıp **Panel parolası** satırındaki **Parola belirle** ile tanımlayın.
+3. **Panele kimler ulaşabilir?** kartında kapsamı seçin.
+4. **Bu bilgisayarın ağ adresi** listesinden zil bilgisayarının okul ağındaki adresini seçin (ör. `192.168.1.10`). Tek adres varsa kendiliğinden seçilidir. Liste boşsa ağ kablosunu ya da Wi-Fi bağlantısını denetleyip **Yenile**ye basın. Panel ağda yalnız bu tek adreste dinler.
+5. **Yalnız listedeki adresler**i seçtiyseniz **İzin listesi** kutusuna her satıra bir adres yazın (örnekler aşağıda). Hatalı satır varsa pencere "Satır 2: …" biçiminde hangi satırın neden kabul edilmediğini söyler. Tek bilgisayar için adresi eğik çizgisiz yazın (`192.168.1.25`); `192.168.1.25/24` gibi karışık yazım kabul edilmez, çünkü bu tek bilgisayarı değil 256 adresi kapsar.
+6. **Erişim ayarını kaydet**e basın. **Paneli okul ağına açmadan önce okuyun** penceresi açılır; dokuz maddeyi okuyun, alttaki onay kutusunu işaretleyin ve **Ağa aç**a basın. Kutuyu işaretlemeden düğme çalışmaz; vazgeçerseniz hiçbir ayar değişmez. Onayınızın tarihi kaydedilir ve pencerede "Risk bilgilendirmesi … tarihinde onaylandı" diye görünür.
+7. Panel kapalıysa **Paneli aç**a basın. Windows'ta bu aşamada panel henüz yalnız bu bilgisayardan açıktır; durum satırı "ağ paneli güvenlik duvarı kuralını bekliyor" yazar.
+8. **Güvenlik duvarı kuralını kurun** (ayrıntı aşağıdaki bölümde). Windows'ta uygulama kuralı kurmayı kendisi önerir; **Evet** deyin ve Windows'un "Bu uygulamanın cihazınızda değişiklik yapmasına izin veriyor musunuz?" penceresinde de **Evet**i seçin. **Ağ paneli ancak kural kurulduktan sonra açılır;** kural kurulunca birkaç saniye içinde kendiliğinden açılır. (Windows ayrıca "Windows Güvenlik Duvarı bu uygulamanın bazı özelliklerini engelledi" diye bir pencere gösterirse **İptal**e basın; ancak İptal de program için bir **engelleme kuralı** yazar ve o kural silinene kadar ağ paneli başka bilgisayarlardan açılmaz. Silme adımları SORUN-GIDERME.md'deki "Windows'un kendi kuralları" maddesindedir — ayrıntı aşağıda.)
+9. Üst çubuktaki rozet artık kırmızı zeminde **Ağ paneli AÇIK · adres:kapı** yazar. Şeritteki ya da penceredeki **Adresi kopyala / Kopyala** ile adresi alın.
+10. **Deneyin:** izin verdiğiniz bilgisayarın tarayıcısına adresi yazın (ör. `http://192.168.1.10:8765`); giriş sayfası açılmalıdır. Ardından **öğrenci/misafir Wi-Fi'ına bağlı bir cihazdan** aynı adresi deneyin; sayfa **açılmamalıdır**. Açılıyorsa kapsamı **Yalnız listedeki adresler** yapın.
+
+### İzin listesi örnekleri
+
+| Yazdığınız satır | Anlamı |
+|---|---|
+| `192.168.1.25` | Yalnız bu tek bilgisayar |
+| `192.168.1.25` ve alt satıra `192.168.1.26` | İki bilgisayar |
+| `192.168.1.0/24` | 192.168.1.0 – 192.168.1.255 arasındaki bütün cihazlar |
+| `10.20.30.0/28` | 10.20.30.0 – 10.20.30.15 arasındaki 16 adres |
+
+- En çok 64 satır yazılabilir. Aynı satırı iki kez yazarsanız biri atılır.
+- Yalnız okul içi adresler yazılabilir: `10.x.x.x`, `172.16.x.x`–`172.31.x.x`, `192.168.x.x`. İnternet adresleri hiçbir ayarla kabul edilmez.
+- `169.254.x.x` (bilgisayar ağdan adres alamadığında kendiliğinden oluşan adres) ve `127.x.x.x` (bu bilgisayarın kendisi) listeye yazılamaz; zil bilgisayarı zaten her zaman izinlidir.
+- **Yalnız listedeki adresler** seçiliyken liste boş bırakılamaz.
+- Listeden bir adresi çıkardığınızda o bilgisayardaki açık panel oturumu hemen kapanır.
+
+### Risk bilgilendirmesi (dokuz madde)
+
+Aşağıdaki metin, paneli ağa açarken pencerede gösterilen ve onayladığınız metnin aynısıdır (metin sürümü 1). Onayladıktan sonra da **Yönetim → Yerel panel → Bilgilendirmeyi oku** ile yeniden okuyabilirsiniz. Metin bir sürüm güncellemesiyle değişirse eski onayınız geçersiz sayılır: panel kendiliğinden yalnız bu bilgisayara döner ve ağa açmak için yeni metni yeniden onaylamanız istenir.
+
+**Paneli okul ağına açmadan önce okuyun**
+
+1. Bu özellik zil bilgisayarını okul ağındaki başka cihazlara açar. Kapalıyken uygulama hiçbir bağlantı kabul etmez.
+2. Bağlantı şifresizdir: aynı ağdaki teknik bilgisi olan biri panel parolasını görebilir. Panel parolasını başka hiçbir yerde kullanmayın.
+3. Akıllı tahtalar ya da öğrenci/misafir Wi-Fi'ı aynı ağdaysa panel onlara da görünür. Adres sınırlaması kullanın ve öğrenci ağındaki bir cihazdan sayfanın açılmadığını deneyin.
+4. Adres sınırlaması ek bir engeldir, kimlik doğrulama değildir; adres taklit edilebilir. Asıl koruma panel parolasıdır.
+5. Zil bilgisayarına ve izin verdiğiniz bilgisayarlara sabit adres verin (modemde DHCP rezervasyonu). Adres değişirse hem yer imi hem izin listesi bozulur.
+6. Modemde port yönlendirme yapmayın. Uygulama internet adreslerinden gelen bağlantıyı reddeder; ama yönlendirme yapan bazı cihazlar bağlantıyı okul içinden geliyormuş gibi gösterir ve panel o zaman internete açılmış olur.
+7. Anonsta bir öğrencinin adını bir olayla birlikte anmayın; anons bütün okula yayınlanır.
+8. Panel parolasını tarayıcıya kaydetmeyin. Ortak bilgisayarda işiniz bitince çıkış yapın; görev değişikliğinde parolayı değiştirin.
+9. Kullanmadığınız dönemde paneli kapatın ve uygulama güncellemelerini izleyin.
+
+### Güvenlik duvarı
+
+**Windows.** Windows, başka bilgisayardan gelen bağlantıyı güvenlik duvarında durdurur; panelin ağdan açılması için tek bir izin kuralı gerekir. Kuralı Okul Zili yazar ve siler; siz yalnız onay verirsiniz.
+
+- **Yönetim → Yerel panel → Güvenlik duvarı** kartı kuralın durumunu gösterir. **Kuralı kur** (kural başka kapı için yazılmışsa **Kuralı güncelle**) düğmesine basın; Windows "Bu uygulamanın cihazınızda değişiklik yapmasına izin veriyor musunuz?" diye sorar, **Evet**i seçin (bilgisayarın yönetici parolası istenebilir). Durum birkaç saniye içinde yenilenir; "İşlem tamamlanmadı" yazarsa izin verilmemiştir, **Yeniden denetle**ye basın ya da işlemi yineleyin.
+- Kural bilinçli olarak dardır: adı **Okul Zili Yerel Ag Paneli**; yalnız **Özel** ve **Etki alanı** ağ profilinde, yalnız zil bilgisayarının kendi alt ağından, yalnız panelin kapısına ve yalnız Okul Zili programına izin verir. **Ortak** ağ profilinde kural hiç uygulanmaz; bu yüzden zil bilgisayarının seçili adresi Windows'ta **Ortak** ağ olarak tanımlıysa ağ paneli açılmaz ve durum satırı ile Güvenlik duvarı kartı bunu söyler (Windows yeni bağlanılan ağları çoğu zaman Ortak sayar). Ağ okulun kendi iç ağıysa profili **Özel** yapın (SORUN-GIDERME.md, "Panel başka bilgisayardan açılmıyor", 4. madde); profil değişince ağ paneli birkaç dakika içinde kendiliğinden açılır (beklemeden: kartta **Yeniden denetle**). Profil okunamazsa panel açılır ama kart uyarı gösterir.
+- **Ağ paneli kural olmadan açılmaz.** Kural yokken, başka kapı için yazılmışken, Windows Güvenlik Duvarı ekranından devre dışı bırakılmış ya da "engelle"ye çevrilmişken panel yalnız bu bilgisayardan kullanılır; kural kurulunca/güncellenince ağ paneli kendiliğinden açılır. Bunun nedeni şudur: kuralsız bir program ağda dinlemeye başlarsa Windows kendi **"Windows Güvenlik Duvarı bu uygulamanın bazı özelliklerini engelledi"** penceresini gösterir. O pencerede **Erişime izin ver** denirse Windows programa bütün kapılar için (işaretliyse Ortak ağlarda da) geniş bir izin yazar; **İptal** denirse program için bir **engelleme** kuralı yazar ve engelleme izinden üstün olduğu için panel ağdan hiç açılmaz. Okul Zili bu pencerenin çıkmaması için ağda dinlemeye kuraldan sonra başlar ve ağ profili Ortak iken ağda hiç dinlemez. Pencere yine de çıkarsa **İptal**e basın (iki seçenekten dar olanı budur), ama hangi düğmeye basılırsa basılsın Windows program için kendi kuralını yazar: İptal bir **engelleme kuralı** yazar ve Güvenlik duvarı kartı "uygun" dese de panel ağdan açılmaz. O kuralı bilgisayarın yöneticisi SORUN-GIDERME.md'deki "Windows'un kendi kuralları" maddesine göre siler.
+- Kapı numarasını değiştirirseniz kural eski kapıda kalır: ağ paneli kapanır, pencere kuralı güncellemeyi önerir ve **Kuralı güncelle** ile izin verdiğinizde ağ paneli yeni kapıda açılır (kural kendiliğinden değişmez, çünkü Windows yönetici izni ister).
+- Paneli ağdan kapattığınızda (kapsamı **Yalnız bu bilgisayar** yaptığınızda ya da paneli kapattığınızda) uygulama kuralı kaldırmayı önerir: **Kuralı kaldır**. Okul Zili'ni bilgisayardan kaldırırsanız kaldırıcı da kuralı siler.
+- **Sistem kontrolü** sayfasındaki **Panel güvenlik duvarı** satırı şu durumları uyarı olarak gösterir: panel okul ağına açılacak şekilde ayarlı ama kural yok (ağ paneli açılmaz); kural var ama başka kapı için yazılmış, devre dışı ya da engelleyen bir kural; kural duruyor ama panel okul ağına açık değil.
+
+**Pardus / Linux.** Okul Zili bu sistemlerde güvenlik duvarına dokunmaz. **Güvenlik duvarı** kartındaki **Yönergeyi göster** düğmesi, bilgisayarın yöneticisinin Uçbirim'de bir kez çalıştıracağı komutu sizin adresinize ve kapınıza göre yazılmış olarak gösterir. Örnek (ağınız `192.168.1.0/24`, kapı 8765 ise):
+
+```bash
+sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp comment 'Okul Zili paneli'
+```
+
+Paneli ağa kapattığınızda aynı kuralı kaldırın:
+
+```bash
+sudo ufw delete allow from 192.168.1.0/24 to any port 8765 proto tcp
+```
+
+Güvenlik duvarının açık olup olmadığını `sudo ufw status` gösterir; kapalıysa kural gerekmez.
+
+### İdari bilgisayardan bağlanma
+
+1. Tarayıcının adres çubuğuna zil bilgisayarındaki rozette/şeritte yazan adresi **başında `http://` ile** yazın (ör. `http://192.168.1.10:8765`). `https://` ile açılmaz.
+2. Panel parolasını girin. Tarayıcı "parolayı kaydedeyim mi?" diye sorarsa **Hayır** deyin.
+3. Adresi yer imlerine ekleyebilirsiniz.
+4. İşiniz bitince **Çıkış**a basın; 15 dakika işlem yapılmazsa oturum kendiliğinden kapanır.
+
+Sayfanın altında panelin kapsamı yazar ("okul ağındaki cihazlardan erişilir; bağlantı şifresizdir." gibi).
+
+### Zil bilgisayarında neler görünür
+
+- Üst çubukta kalıcı rozet: ağa açıkken kırmızı **Ağ paneli AÇIK · adres:kapı**, yalnız bu bilgisayardayken **Yerel panel AÇIK · kapı N**.
+- Sayfaların üstündeki panel şeridi: panel adresi ve **Adresi kopyala**; altında **son uzak eylem** satırı (ne yapıldı ve sonucu, kim, hangi adresten, ne zaman); **Oturumları kapat** (panel açık kalır, herkes yeniden parola girer) ve tek tıkla **Paneli kapat**. Son iki düğme yönetici profili ister.
+- Zil bilgisayarı dışındaki bir adresten **ilk girişte** pencerede uyarı ve tepsi bildirimi çıkar ("Panele ağdaki bir cihazdan giriş yapıldı: … "); aynı anda birkaç bilgisayar ilk kez girerse her biri ayrı bildirilir. Giriş bilginiz dışındaysa paneli kapatın ve parolayı değiştirin.
+- Seçili ağ adresi bilgisayarda bulunamazsa (kablo çıkmış, Wi-Fi kopmuş, adres değişmiş) **kritik uyarı** çıkar: panel yalnız bu bilgisayardan açılmaya devam eder, adres geri gelince ağ paneli kendiliğinden yeniden açılır (yarım dakikada bir denenir; beklemeden denemek için **Ağı yeniden dene**).
+
+### Parolayı değiştirme
+
+**Yönetim → Yerel panel → Parolayı değiştir.** Eski parola sorulmaz; yönetici PIN'i yeterlidir. Parola değişince bütün panel oturumları kapanır ve herkes yeni parolayla girer. Görev değişikliğinde (paneli kullanan kişi değiştiğinde) ve parolanın başkasınca öğrenildiğinden şüphelendiğinizde parolayı değiştirin.
+
+### Paneli ağdan kapatma
+
+- **Hemen kapatmak:** şeritteki **Paneli kapat** (panel tümüyle kapanır; uygulama hiçbir bağlantı kabul etmez).
+- **Yalnız ağ erişimini kapatmak:** **Yönetim → Yerel panel**de kapsamı **Yalnız bu bilgisayar** yapıp **Erişim ayarını kaydet**e basın. Ağdaki oturumlar hemen kapanır.
+- Ardından güvenlik duvarı kuralını kaldırın (uygulama önerir).
+- Uzun tatillerde ve paneli kullanmadığınız dönemlerde kapalı tutun.
+
+### Denetim izi
+
+Panel girişleri, çıkışlar, panelden yapılan eylemler, reddedilen istekler, panel ayar değişiklikleri ve risk bilgilendirmesi onayı olay günlüğüne ek olarak veri dizininde ayrıca tutulur. Bu dosyalara parola ya da serbest metin hiçbir zaman yazılmaz.
+
+- **İki ayrı dosya vardır.** `denetim-izi.jsonl` yalnız parolayı bilen ya da zil bilgisayarının başındaki kişinin yaptıklarını tutar: başarılı girişler, çıkışlar, eylemler, ayar değişiklikleri (hangi kapsam, hangi ağ adresi, izin listesinde kaç satır), risk onayı. `denetim-izi.jsonl.ret` ise parola bilmeden üretilebilen kayıtları tutar: reddedilen bağlantılar (hangi adresten geldiği ve nedeniyle birlikte), reddedilen istekler, hatalı ve kilide takılan girişler. Böylece ağdaki bir cihazın çok sayıda reddedilen isteği "kim, ne yaptı" kayıtlarını dosyadan düşüremez.
+- Dosyaların boyutu sınırlıdır (birincisi en çok yaklaşık 3 MB, ikincisi 1 MB); dolunca en eski kayıtlar silinir. Olağan kullanımda bu aylar sürer; ne kadar geriye bakılabileceği kullanım yoğunluğuna bağlıdır, sabit bir süre garanti edilmez.
+- Aynı kayıt bir saat içinde en çok 12 kez yazılır; fazlası sayılır ve saat dolunca "aynı kayıt şu kadar kez daha yinelendi" diye tek satır olarak eklenir.
+- Yönetici profiliyle **Yönetim → Denetim izini dışa aktar** iki dosyadaki **bütün** kayıtları zaman sırasıyla birleştirip (ret dosyasındaki kayıtlar ana dosyanın kayıtlarını dışa aktarımdan düşürmez; ne kadar geriye gidildiği yalnız dosya boyutu sınırına bağlıdır) Excel'de açılan bir tablo (CSV) ya da düz metin olarak kaydeder. Dışa aktarılan dosyada olay, eylem ve sonuç **Türkçe** yazılır (ör. "Zil çal", "reddedildi: okul saati dışı") ve adreslerin son bölümü gizlenir (ör. `192.168.1.x`). Gizlenmemiş adres gerekiyorsa (ör. reddedilen bir bilgisayarın yeni adresini öğrenmek için) **Olay günlüğü** sayfasına bakın.
+- Denetim izi yedek dosyasına girmez.
+
+### Yazdırılabilir tek sayfa — panel kullanım yönergesi
+
+Bu sayfayı yazdırıp boşlukları doldurarak paneli kullanan bilgisayarın yanına asabilirsiniz. **Panel parolasını bu kâğıda yazmayın.**
+
+---
+
+**OKUL ZİLİ — PANEL KULLANIM YÖNERGESİ**
+
+Panel adresi: `http://____.____.____.____:________`  (başında `http://` olmalı)
+
+**Giriş**
+
+1. Tarayıcıda yukarıdaki adresi açın, panel parolasını girin.
+2. Tarayıcı parolayı kaydetmeyi önerirse **Hayır** deyin.
+
+**Yapabilecekleriniz**
+
+- **Zil çal:** öğrenci, öğretmen, teneffüs, blok geçiş zili ya da kayıtlı anons.
+- **Sesi durdur:** çalan olağan zili keser.
+- **Bugün zil çalma: AÇ / KALDIR:** günün kalan zillerini susturur ya da yeniden açar. **KALDIR** yalnız sessize almayı panelden açtıysanız çalışır; zil bilgisayarından açıldıysa oradan kaldırılır.
+- **Sonraki zili 5 dk ertele.**
+
+**Yapamayacaklarınız (zil bilgisayarından yapılır)**
+
+- İstiklâl Marşı, saygı duruşu, sınav anonsu, tatbikat ve ikaz sesleri panelden çalınmaz.
+- Tören ya da ikaz yayını panelden durdurulmaz.
+- Zilleri duraklatma panelde yoktur.
+
+**Zil düğmeleri soluksa** nedeni sayfada yazar: bugün zil çalma açıktır, sınav sürüyordur, tören/tatbikat/anons çalıyordur ya da okul saati dışındadır.
+
+**Kurallar**
+
+1. İşiniz bitince **Çıkış**a basın.
+2. Parolayı kimseyle paylaşmayın, kâğıda ya da tarayıcıya kaydetmeyin, başka yerde kullanmayın.
+3. Zil çalmadan önce sayfadaki **Şu anda çalan** satırına bakın; başka bir yayın sürüyorsa bekleyin.
+4. Sayfa açılmıyorsa ya da "Zil bilgisayarına ulaşılamıyor" yazıyorsa zil bilgisayarının başına gidin; zil oradan her zaman çalınabilir.
+5. Parolanın başkasınca öğrenildiğinden şüphelenirseniz hemen sorumluya bildirin.
+
+Sorumlu (görev): ______________________   Dâhili telefon: __________
+
+---
 
 ## Yedek alma ve başka bilgisayara taşıma
 
-Yönetici profiliyle üst çubuktaki **Yönetim → Yedekleme ve geri yükleme** bölümünü kullanın. `.okulzili` dosyası programı ve kullanılan sesleri içerir; PIN, günlükler ve yerel panel ayarı/parolasını içermez. Geri yüklemeden önce seçtiğiniz dosyanın doğru okula ait olduğunu doğrulayın.
+Yönetici profiliyle üst çubuktaki **Yönetim → Yedekleme ve geri yükleme** bölümünü kullanın. `.okulzili` dosyası programı ve kullanılan sesleri içerir; PIN, günlükler, yerel panel ayarı/parolası ve denetim izini içermez. Geri yüklemeden önce seçtiğiniz dosyanın doğru okula ait olduğunu doğrulayın.
 
 ## Gün sonu
 

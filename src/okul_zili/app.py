@@ -16,8 +16,9 @@ import customtkinter as ctk
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
-from . import __version__, autostart
+from . import __version__, autostart, firewall
 from .alerts import READY_TEXT, AlertLedger
+from .audit_trail import AuditExportError, AuditTrail, attach_audit_trail
 from .auth import AuthRepository, LoginThrottle, ROLE_LABELS, is_action_allowed
 from .academic_defaults import academic_calendar_template
 from .audio import MAX_MUSIC_DURATION_SECONDS, PlatformAudioBackend, PlaybackManager
@@ -40,15 +41,18 @@ from .event_log import configure_logging, log_event
 from .instance import SingleInstanceLock
 from .panel_control import (
     ALARM_GLOBAL,
+    ALARM_MESSAGES,
     ALARM_SUSTAINED,
+    ALARM_SUSTAINED_CLIENT,
     CLIENT_ALARM_MESSAGE,
-    GLOBAL_ALARM_MESSAGE,
-    SUSTAINED_ALARM_MESSAGE,
     PanelController,
+    badge_text,
+    panel_address,
+    remote_login_message,
 )
 from .paths import user_data_dir
 from .pilot_log import analyze_files, format_report
-from .preflight import CheckResult, PreflightService, panel_check
+from .preflight import CheckResult, PreflightService, firewall_check, panel_check
 from .recess_music import RecessMusicManager
 from .scheduler import BellScheduler, RunState, SchedulerNotice
 from .services import LOCAL_ORIGIN, Actor, BellService
@@ -228,6 +232,7 @@ LOG_EVENT_LABELS = {
     "guncelleme_denetimi": "Güncelleme denetimi",
     "eylem": "Eylem kaydı",
     "panel_ayari": "Yerel panel ayarı",
+    "panel_risk_onayi": "Ağ erişimi risk bilgilendirmesi onaylandı",
     "panel_parolasi_degisti": "Panel parolası değişti",
     "panel_baslatildi": "Yerel panel başlatıldı",
     "panel_durduruldu": "Yerel panel durduruldu",
@@ -246,6 +251,9 @@ LOG_EVENT_LABELS = {
     "panel_gunluk_bastirildi": "Panel günlük kayıtları seyreltildi",
     "panel_baslatma_hatasi": "Yerel panel başlatma hatası",
     "panel_durdurma_hatasi": "Yerel panel durdurma hatası",
+    "panel_guvenlik_duvari": "Panel güvenlik duvarı kuralı",
+    "guvenlik_duvari_komutu": "Güvenlik duvarı komutu",
+    "panel_denetim_izi_aktarildi": "Denetim izi dışa aktarıldı",
     "eylem_hatasi": "Eylem hatası",
     "bilinmeyen_ses_reddedildi": "Tanımsız ses reddedildi",
     "zil_ertelendi": "Zil ertelendi",
@@ -284,6 +292,34 @@ LOG_RESULT_LABELS = {
     "bekle": "bekleme süresinde (parola denenmedi)",
     "kilitli": "giriş kilitli (parola denenmedi)",
     "degisti": "parola/ayar değişti, oturum açılmadı",
+    # Yayın kapısı (K10): panelden zil çalma reddedildi.
+    "kapi_sessiz": "reddedildi: bugün zil çalma açık",
+    "kapi_sinav": "reddedildi: sınav sürüyor",
+    "kapi_korunan_yayin": "reddedildi: tören/tatbikat/anons yayını sürüyor",
+    "kapi_saat_disi": "reddedildi: okul saati dışı",
+}
+LOG_SCOPE_LABELS = {
+    "bu_bilgisayar": "yalnız bu bilgisayar",
+    "liste": "yalnız listedeki adresler",
+    "yerel_ag": "yerel ağdaki tüm cihazlar",
+}
+# Bağlantı retlerinin ``ayrinti`` kodları (panel sunucusu yazar).
+LOG_DETAIL_LABELS = {
+    "ag_disi": "okul ağı dışından",
+    "liste_disi": "izin listesinde yok",
+    "kapsam": "panel ağa açık değil",
+    "dinleyici": "yanlış dinleyici",
+    "adres_gecersiz": "geçersiz adres",
+    "adres_basi": "adres başına bağlantı sınırı",
+    "ag_toplami": "ağ bağlantı sınırı",
+    "toplam": "toplam bağlantı sınırı",
+}
+LOG_FIREWALL_ACTION_LABELS = {"kur": "kuralı kur", "kaldir": "kuralı kaldır"}
+LOG_FIREWALL_STATE_LABELS = {
+    "istendi": "yönetici izni istendi",
+    "yapilamadi": "yapılamadı",
+    "var": "kural yazıldı",
+    "yok": "kural kaldırıldı",
 }
 LOG_ROLE_LABELS = {"yonetici": "yönetici", "nobetci": "nöbetçi", "goruntuleme": "görüntüleme"}
 LOG_REASON_LABELS = {
@@ -311,6 +347,7 @@ LOG_REASON_LABELS = {
     "dosya": "panel dosyaları okunamadı",
     "soket": "soket hatası",
     "is_parcacigi": "iş parçacığı başlatılamadı",
+    "guvenlik_duvari": "güvenlik duvarı kuralı yok ya da uygun değil",
     "bilinmiyor": "bilinmeyen neden",
 }
 
@@ -355,10 +392,36 @@ def _panel_detail(code: str, item: dict[str, object]) -> str:
             parts.append("açık" if item["etkin"] else "kapalı")
         if item.get("kapi"):
             parts.append(f"kapı {item['kapi']}")
+        # Faz 11: erişim kapsamı, ağ adresi, izin listesi, risk onayı, oturumlar.
+        if item.get("kapsam"):
+            parts.append(f"kapsam: {_log_text(LOG_SCOPE_LABELS, item['kapsam'])}")
+        if item.get("etkin_kapsam") and item.get("etkin_kapsam") != item.get("kapsam"):
+            parts.append(f"uygulanan: {_log_text(LOG_SCOPE_LABELS, item['etkin_kapsam'])}")
+        if item.get("adres"):
+            parts.append(f"ağ adresi {item['adres']}")
+        if item.get("liste_sayisi"):
+            parts.append(f"izin listesi {item['liste_sayisi']} satır")
+        if "kapatilan_oturum" in item:
+            parts.append(f"{item['kapatilan_oturum']} oturum kapatıldı")
+    elif code == "panel_risk_onayi":
+        if item.get("surum"):
+            parts.append(f"metin sürümü {item['surum']}")
+        if item.get("kapsam"):
+            parts.append(f"kapsam: {_log_text(LOG_SCOPE_LABELS, item['kapsam'])}")
+    elif code == "panel_guvenlik_duvari":
+        parts.append(_log_text(LOG_FIREWALL_ACTION_LABELS, item.get("eylem") or "bilinmeyen işlem"))
+        if item.get("kapi"):
+            parts.append(f"kapı {item['kapi']}")
+        if item.get("durum"):
+            parts.append(_log_text(LOG_FIREWALL_STATE_LABELS, item["durum"]))
     elif item.get("kapi"):
         parts.append(f"kapı {item['kapi']}")
+    if item.get("dinleyici") == "ag":
+        parts.append("ağ dinleyicisi")
     if item.get("neden"):
         parts.append(_log_text(LOG_REASON_LABELS, item["neden"]))
+    if item.get("ayrinti"):
+        parts.append(_log_text(LOG_DETAIL_LABELS, item["ayrinti"]))
     if code == "panel_istek_reddi" and item.get("durum"):
         parts.append(f"HTTP {item['durum']}")
     if item.get("adet"):
@@ -395,6 +458,133 @@ def format_log_line(item: dict[str, object]) -> str:
     return f"{line}: {detail}" if detail else line
 
 
+# Denetim izinin ``ayrinti`` alanındaki ``anahtar=değer`` parçalarının Türkçe adları.
+AUDIT_DETAIL_KEY_LABELS = {
+    "neden": "neden",
+    "tur": "tür",
+    "durum": "durum",
+    "etkin": "panel",
+    "kapi": "kapı",
+    "kapsam": "kapsam",
+    "etkin_kapsam": "uygulanan kapsam",
+    "liste_sayisi": "izin listesi satırı",
+    "adres": "ağ adresi",
+    "surum": "metin sürümü",
+    "kapatilan_oturum": "kapatılan oturum",
+    "dinleyici": "dinleyici",
+    "adet": "yazılmayan kayıt",
+    "kova": "kayıt türü",
+    "hata": "hata",
+    "tekrar": "aynı kayıt bu kadar kez daha yinelendi (ayrıca yazılmadı)",
+}
+_AUDIT_DETAIL_VALUE_LABELS: dict[str, dict[str, str]] = {
+    "neden": LOG_REASON_LABELS,
+    "kapsam": LOG_SCOPE_LABELS,
+    "etkin_kapsam": LOG_SCOPE_LABELS,
+    "etkin": {"evet": "açık", "hayir": "kapalı"},
+    "dinleyici": {"ag": "ağ", "yerel": "bu bilgisayar"},
+    "kova": {"gurultu": "reddedilen istekler", "guvenlik": "reddedilen girişler", "oturum": "oturum retleri"},
+}
+
+
+def _audit_detail_text(value: object) -> str:
+    """``neden=host,durum=421`` gibi ayrıntı kodunu okunur Türkçe metne çevirir."""
+    text = str(value or "")
+    if not text:
+        return ""
+    if "=" not in text:
+        return _log_text(LOG_DETAIL_LABELS, text)
+    parts: list[str] = []
+    for chunk in text.split(","):
+        key, separator, item = chunk.partition("=")
+        if not separator:
+            parts.append(_log_text(LOG_DETAIL_LABELS, chunk))
+            continue
+        label = AUDIT_DETAIL_KEY_LABELS.get(key, key.replace("_", " "))
+        shown = _AUDIT_DETAIL_VALUE_LABELS.get(key, {}).get(item, item)
+        parts.append(f"{label}: {shown}")
+    return "; ".join(parts)
+
+
+def audit_export_row(entry: object) -> dict[str, str]:
+    """Denetim izi dışa aktarım satırındaki iç kodları Türkçe karşılıklarına çevirir.
+
+    Dosya kodları korur (``zil_cal``, ``kapi_saat_disi``…); yöneticinin Excel'de
+    açtığı dışa aktarımda olay, rol, eylem, ses, sonuç ve ayrıntı sütunları
+    ekrandaki olay günlüğüyle aynı sözlüklerden Türkçe yazılır. Saf işlevdir;
+    zaman ve adres alanlarına dokunmaz (adresler zaten maskelenmiştir).
+    """
+    if not isinstance(entry, dict):
+        return {}
+    shown = {str(key): str(value) for key, value in entry.items()}
+    code = shown.get("olay", "")
+    if code:
+        shown["olay"] = LOG_EVENT_LABELS.get(code, code.replace("_", " ").capitalize())
+    if shown.get("rol"):
+        shown["rol"] = _log_text(LOG_ROLE_LABELS, shown["rol"])
+    if shown.get("kaynak") == "yerel":
+        shown["kaynak"] = "zil bilgisayarının penceresi"
+    if shown.get("eylem"):
+        shown["eylem"] = _log_text(LOG_ACTION_LABELS, shown["eylem"])
+    if shown.get("ses"):
+        shown["ses"] = _sound_label(shown["ses"]) or shown["ses"]
+    if shown.get("sonuc"):
+        shown["sonuc"] = _log_text(LOG_RESULT_LABELS, shown["sonuc"])
+    if shown.get("ayrinti"):
+        shown["ayrinti"] = _audit_detail_text(shown["ayrinti"])
+    return shown
+
+
+def format_remote_action(entry: object) -> str:
+    """Ana penceredeki "son uzak eylem" satırı (K8): SONUÇ, ne, kim, nereden, ne zaman.
+
+    ``entry`` denetim izinin ``last_remote_action()`` kaydıdır; yoksa (``None``)
+    panelden henüz işlem yapılmadığı yazılır. Sonuç ve eylem başa yazılır: dar
+    pencerede satırın sonu sığmasa da en önemli bilgi görünür. Saf işlevdir.
+    """
+    if not isinstance(entry, dict) or not entry:
+        return "Son uzak eylem: panelden henüz işlem yapılmadı."
+    stamp = str(entry.get("zaman", ""))
+    try:
+        stamp = datetime.fromisoformat(stamp).strftime("%d.%m.%Y %H:%M")
+    except ValueError:
+        stamp = stamp or "zamanı bilinmiyor"
+    origin = str(entry.get("kaynak") or "bilinmeyen adres")
+    if origin.startswith("127.") or origin in ("::1", "localhost"):
+        origin = "bu bilgisayarın tarayıcısı"
+    who = str(entry.get("aktor") or "panel")
+    role = entry.get("rol")
+    who += f" ({_log_text(LOG_ROLE_LABELS, role)}, {origin})" if role else f" ({origin})"
+    parts = [_log_text(LOG_ACTION_LABELS, entry.get("eylem") or "bilinmeyen eylem")]
+    sound = _sound_label(entry.get("ses"))
+    if sound:
+        parts.append(sound)
+    parts.append(_log_text(LOG_RESULT_LABELS, entry.get("sonuc") or "bilinmiyor"))
+    return "Son uzak eylem: " + " — ".join(parts) + f" · {who} · {stamp}"
+
+
+def firewall_cli(argv: list[str]) -> int | None:
+    """``--guvenlik-duvari-kur <kapı>`` / ``--guvenlik-duvari-kaldir`` bayraklarını işler.
+
+    Bayrak yoksa ``None`` döner (uygulama olağan açılır). Varsa pencere
+    açılmadan kural yazılır/silinir ve çıkış kodu döner (``firewall.EXIT_*``:
+    0 başarılı, 15 başarısız, 16 geçersiz kapı, 17 bu işletim sisteminde
+    desteklenmiyor). İki bayrak birlikte verilirse komut satırında ÖNCE geleni
+    geçerlidir. Arayüz bu komutu yükseltilmiş (UAC) alt süreç olarak başlatır.
+    """
+    positions = {
+        flag: argv.index(flag)
+        for flag in (firewall.INSTALL_FLAG, firewall.REMOVE_FLAG)
+        if flag in argv
+    }
+    if not positions:
+        return None
+    flag = min(positions, key=positions.__getitem__)
+    if flag == firewall.REMOVE_FLAG:
+        return firewall.cli_remove()
+    return firewall.cli_install(argv[positions[flag] + 1 :][:1])
+
+
 def _read_primary_license() -> str:
     candidates = (
         Path(__file__).resolve().parents[2] / "LICENSE",
@@ -426,6 +616,12 @@ class OkulZiliApp:
         self.repo = ConfigRepository(self.data_dir / "ayarlar.json")
         self.auth = auth or AuthRepository(self.data_dir / "profiller.json")
         self.logger = configure_logging(self.data_dir / "gunlukler" / "okul-zili.jsonl")
+        # Ayrı denetim izi (K9): hizmet katmanının ``eylem`` kayıtları ile panelin
+        # ``panel_*`` kayıtları (giriş, çıkış, ret, ayar, onay, güvenlik duvarı)
+        # olay günlüğüne ek olarak bu dosyaya da düşer. configure_logging'den
+        # SONRA bağlanır (o işlev tanımadığı işleyicileri söker).
+        self.audit = AuditTrail(self.data_dir, on_warning=self._audit_trail_warning)
+        attach_audit_trail(self.logger, self.audit)
         try:
             self.config = self.repo.load()
         except ConfigError as exc:
@@ -494,6 +690,9 @@ class OkulZiliApp:
             # Okul adından türeyen panel parolası reddedilir.
             password_context=lambda: (self.config.school_name,),
         )
+        # Güvenlik duvarı kuralı arka planda okununca (ya da değişince) rozet ve
+        # sistem kontrolü yenilenir; çağrı başka iş parçacığından gelir.
+        self.panel.on_firewall_change = lambda: self._post_to_ui(self._panel_firewall_changed)
         self._scheduler_thread: threading.Thread | None = None
         self._time_check_thread: threading.Thread | None = None
         self._time_check_wake = threading.Event()
@@ -582,30 +781,149 @@ class OkulZiliApp:
         self._render_panel_badge()
         self._refresh_preflight()
 
+    def _panel_firewall_changed(self) -> None:
+        try:
+            self._panel_settings_changed()
+        except Exception:
+            # Pencere henüz kurulmamış ya da kapanıyor olabilir.
+            pass
+
+    def _audit_trail_warning(self, message: str) -> None:
+        """Denetim izi yazılamadığında bir kez uyarır; her iş parçacığından çağrılabilir."""
+        if getattr(self, "notice_queue", None) is None:
+            return
+        self._enqueue_notice(SchedulerNotice("uyarı", str(message)))
+
     def _render_panel_badge(self) -> None:
-        """Panel çalışırken üst çubukta kalıcı "Yerel panel AÇIK" rozeti görünür."""
+        """Panel çalışırken kalıcı rozet ve panel şeridi görünür (K8).
+
+        Rozet kapsama göre "Ağ paneli AÇIK" ya da "Yerel panel AÇIK" yazar;
+        şeritte panel adresi (kopyalanabilir), son uzak eylem satırı ve tek
+        tıkla "Oturumları kapat" / "Paneli kapat" düğmeleri bulunur.
+        """
         state = self.panel.state()
-        if state.running:
-            self.panel_badge.configure(text=f"●  Yerel panel AÇIK · kapı {state.port}")
-            if not self.panel_badge.winfo_manager():
-                self.panel_badge.pack(side="left", padx=(14, 0))
-        elif self.panel_badge.winfo_manager():
-            self.panel_badge.pack_forget()
+        text = badge_text(state)
+        if text is None:
+            if self.panel_badge.winfo_manager():
+                self.panel_badge.pack_forget()
+            if self.panel_strip.winfo_manager():
+                self.panel_strip.pack_forget()
+            self._panel_badge_key = None
+            return
+        address = str(panel_address(state) or "")
+        try:
+            remote_line = format_remote_action(self.audit.last_remote_action())
+        except Exception:
+            remote_line = ""
+        if len(remote_line) > 180:
+            remote_line = remote_line[:179] + "…"
+        key = (text, address, remote_line, bool(state.network_open))
+        if key != getattr(self, "_panel_badge_key", None):
+            self._panel_badge_key = key
+            # Ağa açık panel daha belirgin (kırmızı zeminli) rozetle gösterilir.
+            if state.network_open:
+                self.panel_badge.configure(text=text, fg_color=DANGER, text_color="#FFFFFF")
+            else:
+                self.panel_badge.configure(text=text, fg_color=WARNING_BG, text_color=WARNING_TEXT)
+            self.panel_address_label.configure(text=address)
+            self.panel_remote_label.configure(text=remote_line)
+        if not self.panel_badge.winfo_manager():
+            self.panel_badge.pack(side="left", padx=(14, 0))
+        if not self.panel_strip.winfo_manager():
+            self.panel_strip.pack(fill="x", padx=28, pady=(0, 8), before=self.page_host)
+
+    def _fit_panel_remote_label(self, event: object = None) -> None:
+        """Son uzak eylem satırını şeridin genişliğine göre alt satıra kaydırır (kesilmez)."""
+        try:
+            width = int(self.panel_strip.winfo_width())
+            if width > 80:
+                self.panel_remote_label.configure(wraplength=max(200, width - 40))
+        except Exception:
+            pass
+
+    def _copy_panel_address(self) -> None:
+        address = panel_address(self.panel.state())
+        if not address:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(str(address))
+        self.panel_copy_button.configure(text="Kopyalandı")
+        self.root.after(1500, lambda: self.panel_copy_button.configure(text="Adresi kopyala"))
+
+    def _close_panel_now(self) -> None:
+        """Tek tıkla paneli kapatır (K8); ayar değişikliği olduğundan yalnız yerel yönetici."""
+        if not self._require_permission("yapilandir"):
+            return
+        try:
+            self.panel.set_enabled(False)
+        except (ValueError, RuntimeError) as exc:
+            messagebox.showerror("Yerel panel", str(exc), parent=self.root)
+            return
+        self._panel_settings_changed()
+        # Panel ağdan kapandı: güvenlik duvarı kuralı duruyorsa kaldırma önerilir.
+        # Yalnız önbellekteki sonuç kullanılır (arayüz alt süreç beklemez).
+        try:
+            stale = (
+                self.panel.firewall_relevant()
+                and self.panel.firewall_view(cached_only=True).code == "kural_gereksiz"
+            )
+        except Exception:
+            stale = False
+        if stale:
+            messagebox.showinfo(
+                "Yerel panel kapatıldı",
+                "Panel kapatıldı; uygulama artık hiçbir bağlantı kabul etmiyor.\n\n"
+                "Windows Güvenlik Duvarı'ndaki panel kuralı duruyor. Paneli ağdan "
+                "kullanmayacaksanız Yönetim › Yerel panel › “Kuralı kaldır” ile silin.",
+                parent=self.root,
+            )
+
+    def _close_panel_sessions(self) -> None:
+        """Açık bütün panel oturumlarını kapatır (K8); panel açık kalır."""
+        if not self._require_permission("yapilandir"):
+            return
+        closed = self.panel.close_all_sessions()
+        self._refresh_logs()
+        messagebox.showinfo(
+            "Yerel panel",
+            f"{closed} panel oturumu kapatıldı. Panel açık kalır; herkes yeniden parola girer."
+            if closed
+            else "Açık panel oturumu yok.",
+            parent=self.root,
+        )
+
+    def _poll_panel_visibility(self) -> None:
+        """İlk uzak girişi ve ağ dinleyicisi arızasını bir kez bildirir (K8)."""
+        for _ in range(4):
+            event = self.panel.take_remote_login()
+            if event is None:
+                break
+            message = remote_login_message(event)
+            if self.alerts.add("uyarı", message):
+                self.tray.notify(message, "Panele ağdan giriş yapıldı")
+            self._render_critical_banner()
+        failure = self.panel.take_network_failure()
+        if failure:
+            # Yerel panel çalışmaya devam eder; ağ paneli açılamadı ya da düştü.
+            self._enqueue_notice(SchedulerNotice("kritik", failure))
 
     def _poll_panel_alarm(self) -> None:
-        """Panel giriş uyarısı (24 saatlik deneme sınırı, genel kilit ya da art arda hatalı deneme) için bir kez kritik uyarı üretir."""
+        """Panel olaylarını izler: ilk uzak giriş, ağ dinleyicisi arızası ve giriş uyarısı (24 saatlik deneme sınırı, genel kilit ya da art arda hatalı deneme); her biri için bir kez bildirim üretir."""
+        self._poll_panel_visibility()
         kind = self.panel.take_alarm_kind()
         if kind is None:
             return
-        if kind == ALARM_SUSTAINED:
-            log_event(self.logger, "panel_giris_kilidi", level="kritik", tur="surekli")
-            self._enqueue_notice(SchedulerNotice("kritik", SUSTAINED_ALARM_MESSAGE))
+        # İleti türe göre seçilir: ağ kilidi (tanınmayan ağ cihazları) ile tek
+        # cihazın kendi kilidi ayrı metinlerdir (K6).
+        if kind in (ALARM_SUSTAINED, ALARM_SUSTAINED_CLIENT):
+            log_event(self.logger, "panel_giris_kilidi", level="kritik", tur=kind)
         elif kind == ALARM_GLOBAL:
             log_event(self.logger, "panel_giris_kilidi", level="kritik")
-            self._enqueue_notice(SchedulerNotice("kritik", GLOBAL_ALARM_MESSAGE))
         else:
             log_event(self.logger, "panel_giris_uyarisi", level="kritik")
-            self._enqueue_notice(SchedulerNotice("kritik", CLIENT_ALARM_MESSAGE))
+        self._enqueue_notice(
+            SchedulerNotice("kritik", ALARM_MESSAGES.get(kind, CLIENT_ALARM_MESSAGE))
+        )
 
     def _post_to_ui(self, callback: Callable[[], None]) -> None:
         """Bir çağrıyı arayüz iş parçacığına bırakır; her iş parçacığından güvenlidir (9.7).
@@ -698,6 +1016,26 @@ class OkulZiliApp:
 
         self.page_host = ctk.CTkFrame(content, fg_color="transparent", corner_radius=0)
         self.page_host.pack(fill="both", expand=True, padx=28, pady=(0, 22))
+        # Panel şeridi (K8): yalnız panel çalışırken, sayfaların üstünde görünür
+        # (bkz. _render_panel_badge). Adres, son uzak eylem ve tek tık kapatma.
+        strip_font = ctk.CTkFont("Segoe UI Variable Text", 11, "bold")
+        self.panel_strip = ctk.CTkFrame(content, fg_color=WARNING_BG, corner_radius=10)
+        # Üst satır: adres ve düğmeler. Alt satır: son uzak eylem (tam genişlik,
+        # dar pencerede alt satıra kayar; satırın sonu — eylemin sonucu — kesilmez).
+        strip_top = ctk.CTkFrame(self.panel_strip, fg_color="transparent")
+        strip_top.pack(fill="x")
+        ctk.CTkLabel(strip_top, text="Panel adresi", text_color=WARNING_TEXT, font=strip_font).pack(side="left", padx=(12, 6), pady=(6, 2))
+        self.panel_address_label = ctk.CTkLabel(strip_top, text="", text_color=WARNING_TEXT, font=ctk.CTkFont("Consolas", 12, "bold"))
+        self.panel_address_label.pack(side="left", pady=(6, 2))
+        self.panel_copy_button = ctk.CTkButton(strip_top, text="Adresi kopyala", width=104, height=28, corner_radius=8, fg_color=SURFACE, hover_color=HOVER, text_color=INK_SUBTLE, border_width=1, border_color=BORDER, command=self._copy_panel_address, font=strip_font)
+        self.panel_copy_button.pack(side="left", padx=(8, 12), pady=(6, 2))
+        self.panel_close_button = ctk.CTkButton(strip_top, text="Paneli kapat", width=100, height=28, corner_radius=8, fg_color=DANGER, hover_color=DANGER_HOVER, text_color="#FFFFFF", command=self._close_panel_now, font=strip_font)
+        self.panel_close_button.pack(side="right", padx=(6, 12), pady=(6, 2))
+        self.panel_sessions_button = ctk.CTkButton(strip_top, text="Oturumları kapat", width=120, height=28, corner_radius=8, fg_color=SURFACE, hover_color=HOVER, text_color=INK_SUBTLE, border_width=1, border_color=BORDER, command=self._close_panel_sessions, font=strip_font)
+        self.panel_sessions_button.pack(side="right", pady=(6, 2))
+        self.panel_remote_label = ctk.CTkLabel(self.panel_strip, text="", anchor="w", justify="left", wraplength=820, text_color=WARNING_TEXT, font=ctk.CTkFont("Segoe UI Variable Text", 11))
+        self.panel_remote_label.pack(fill="x", padx=12, pady=(0, 6))
+        self.panel_strip.bind("<Configure>", self._fit_panel_remote_label)
         self.page_host.rowconfigure(0, weight=1)
         self.page_host.columnconfigure(0, weight=1)
         dashboard_page = ctk.CTkFrame(self.page_host, fg_color="transparent", corner_radius=0)
@@ -843,7 +1181,7 @@ class OkulZiliApp:
         self._management_window = window
         window.title("Yönetim merkezi")
         apply_window_icon(window)
-        card = _dialog_card(window, 480, 486)
+        card = _dialog_card(window, 480, 562)
         _dialog_title(card, "Yönetim merkezi", "Okul ayarları, yetki profilleri ve veri güvenliği tek yerde.")
         actions = ctk.CTkFrame(card, fg_color="transparent")
         actions.pack(fill="both", expand=True, padx=26, pady=(0, 10))
@@ -857,7 +1195,8 @@ class OkulZiliApp:
             ("Okul ve cihaz ayarları", "Okul adı, ses cihazı ve çalışma toleransları", self._open_settings),
             ("Yetki profilleri", "Yönetici, operatör ve görüntüleme PIN'leri", self._open_profile_manager),
             ("Yedekleme ve geri yükleme", "Ayarları güvenli bir arşive alın veya geri yükleyin", self._backup_menu),
-            ("Yerel panel", "Bu bilgisayarın tarayıcısından zil kontrolü (varsayılan kapalı)", self._open_panel_settings),
+            ("Yerel panel", "Tarayıcıdan zil kontrolü; isteğe bağlı okul ağı erişimi (varsayılan kapalı)", self._open_panel_settings),
+            ("Denetim izini dışa aktar", "Panel girişleri ve eylemleri; adresler maskelenir", self._export_audit_trail),
         ):
             row = ctk.CTkButton(
                 actions,
@@ -1600,6 +1939,9 @@ class OkulZiliApp:
             self.autostart_repair_button,
             *self.sound_admin_buttons,
             self.recess_music_save_button,
+            # Panel şeridi (K8): kapatma ve oturum düğmeleri ayar değişikliğidir.
+            self.panel_close_button,
+            self.panel_sessions_button,
         ):
             button.configure(state=admin_state)
         operator_state = "disabled" if self.role == "goruntuleme" else "normal"
@@ -2294,7 +2636,30 @@ class OkulZiliApp:
     def _run_preflight_checks(self) -> list[CheckResult]:
         """Ön kontrol sonuçlarını hesaplar; Tk'ye dokunmadığı için işçide de çağrılabilir."""
         service = PreflightService(self.config, self.engine, self.backend, self.data_dir, self.data_dir)
-        return [*service.run(), self._runtime_health_check(), *self._autostart_checks(), panel_check(self.panel.state())]
+        return [
+            *service.run(),
+            self._runtime_health_check(),
+            *self._autostart_checks(),
+            panel_check(self.panel.state()),
+            *self._firewall_checks(),
+        ]
+
+    def _firewall_checks(self) -> list[CheckResult]:
+        """Panelin güvenlik duvarı satırı (K7): "ağa açık ama kural yok" / "kural var ama ağa kapalı".
+
+        Panel ağa hiç açılmamış kurulumlarda sorgu yapılmaz. Bu yöntem arayüz iş
+        parçacığından da çağrılır; bu yüzden alt süreç AÇMAZ: önbellekteki sonuç
+        gösterilir, sonuç eskiyse denetleyici arka planda yeniler ve bitince
+        ``on_firewall_change`` ile satır güncellenir. Hata sistem kontrolünü
+        durdurmaz.
+        """
+        try:
+            if not self.panel.firewall_relevant():
+                return []
+            check = firewall_check(self.panel.firewall_view(cached_only=True))
+        except Exception:
+            return []
+        return [check] if check is not None else []
 
     def _autostart_checks(self) -> list[CheckResult]:
         try:
@@ -3177,6 +3542,33 @@ class OkulZiliApp:
         except OSError as exc:
             messagebox.showerror("Dışa aktarma hatası", str(exc), parent=self.root)
 
+    def _export_audit_trail(self) -> None:
+        """Denetim izini adresleri maskeleyerek dışa aktarır (K9); yalnız yerel yönetici."""
+        if not self._require_permission("yapilandir"):
+            return
+        destination = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Denetim izini dışa aktar",
+            defaultextension=".csv",
+            initialfile=f"okul-zili-denetim-izi-{datetime.now().strftime('%Y%m%d')}.csv",
+            filetypes=(("Excel ile açılır tablo (CSV)", "*.csv"), ("Düz metin", "*.txt")),
+        )
+        if not destination:
+            return
+        try:
+            count = self.audit.export(Path(destination), translate=audit_export_row)
+        except AuditExportError as exc:
+            messagebox.showerror("Dışa aktarma hatası", str(exc), parent=self.root)
+            return
+        log_event(self.logger, "panel_denetim_izi_aktarildi", adet=count)
+        self._refresh_logs()
+        messagebox.showinfo(
+            "Denetim izi dışa aktarıldı",
+            f"{count} kayıt yazıldı. Adreslerin son bölümü gizlendi (ör. 192.168.1.x); "
+            "parola ya da serbest metin denetim izinde hiç tutulmaz.",
+            parent=self.root,
+        )
+
     def _analyze_pilot_logs(self) -> None:
         sources = filedialog.askopenfilenames(
             parent=self.root,
@@ -3278,6 +3670,11 @@ class OkulZiliApp:
         self._shutdown_event.set()
         self._scheduler_wake_event.set()
         self._stop_panel()
+        try:
+            # Bastırılan yinelemelerin özet satırları kapanışta yitirilmez.
+            self.audit.flush_repeats()
+        except Exception:
+            pass
         self.playback.stop()
         self.recess_music.stop()
         self.tray.stop()
@@ -3348,6 +3745,12 @@ def _create_admin_pin(root: tk.Tk, auth: AuthRepository) -> bool:
 
 
 def main() -> int:
+    # Güvenlik duvarı bayrakları (K7): arayüz bu komutu yükseltilmiş (UAC) alt
+    # süreç olarak başlatır. Pencere, günlük ya da tek-örnek kilidi kurulmaz;
+    # çıkış kodu sonucu bildirir.
+    firewall_exit = firewall_cli(sys.argv)
+    if firewall_exit is not None:
+        return firewall_exit
     if "--otomatik-baslatmayi-kur" in sys.argv:
         # Kurucu bu komutu kurulumu başlatan hesabın bağlamında çalıştırır
         # (Inno ExecAsOriginalUser); arayüz kurulmaz, çıkış kodu sonucu bildirir.

@@ -38,7 +38,12 @@ Okul Zili; Windows ve Linux üzerinde çevrimdışı çalışan, Türkçe masaü
 - Windows 10/11 ile Pardus 23 ve Ubuntu 22.04+ paketleme tanımları
 - Oturum açılışında otomatik başlatma; görev eksik ya da bozuksa Sistem kontrolü uyarır ve tek tıkla onarır
 - Haftalık yeni sürüm bildirimi (yalnız okulapp.org'dan sürüm numarası okunur, kapatılabilir)
+- İsteğe bağlı yerel panel: tarayıcıdan zil çalma, sesi durdurma, günü sessize alma ve erteleme. Varsayılan kapalıdır; açıldığında yalnız aynı bilgisayardan erişilir. Yönetici isterse, risk bilgilendirmesini onaylayarak okulun yerel ağına (tek adres, isteğe bağlı adres izin listesi, ayrı panel parolası) açabilir; internet adreslerinden gelen bağlantı reddedilir (modemde port yönlendirme yapılmamalıdır), bağlantı şifresizdir
 - Bulut, hesap, telemetri ve çevrimiçi etkinleştirme olmadan çalışma
+
+## Ağ kullanımı
+
+Uygulama çevrimdışı çalışır. Dışarıya yalnız üç durumda bağlanır: yöneticinin elle başlattığı MEB ses indirmesi, varsayılan kapalı saat karşılaştırması ve kapatılabilen haftalık sürüm numarası denetimi; hiçbiri okul, kişi ya da bilgisayar bilgisi göndermez. Bağlantı kabul ettiği tek yer isteğe bağlı yerel paneldir: varsayılan kapalıdır ve kapalıyken hiçbir kapı dinlenmez. Ayrıntılı beyan [MIMARI.md](MIMARI.md) "Ağ kullanımı" bölümünde, güvenlik açığı bildirme yolu ve tehdit modeli özeti [SECURITY.md](SECURITY.md) dosyasındadır.
 
 ## Sistem gereksinimleri
 

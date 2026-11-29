@@ -45,6 +45,38 @@
     yaz("calan", gorunum.calan);
     yaz("erteleme", gorunum.erteleme);
 
+    /* Yayın kapısı: zil düğmeleri kapalıyken devre dışı ve gerekçeli görünür.
+       Asıl denetim sunucudadır; burası yalnız görünümü eşitler. */
+    if (gorunum.zil && typeof gorunum.zil === "object") {
+      var izinli = gorunum.zil.izinli !== false;
+      var neden = el("zil-neden");
+      var kutu = el("zil-dugmeleri");
+      if (neden) {
+        yaz("zil-neden", typeof gorunum.zil.neden === "string" ? gorunum.zil.neden : "");
+        neden.hidden = izinli;
+      }
+      if (kutu) {
+        var dugmeler = kutu.getElementsByTagName("button");
+        for (i = 0; i < dugmeler.length; i += 1) {
+          dugmeler[i].disabled = !izinli;
+        }
+      }
+    }
+
+    /* “Bugün zil çalma”yı zil bilgisayarı açtıysa KALDIR düğmesi devre dışıdır. */
+    if (gorunum.sustur && typeof gorunum.sustur === "object") {
+      var kaldirilabilir = gorunum.sustur.kaldirilabilir !== false;
+      var susturNeden = el("sustur-neden");
+      var kaldir = el("sustur-kaldir");
+      if (susturNeden) {
+        yaz("sustur-neden", typeof gorunum.sustur.neden === "string" ? gorunum.sustur.neden : "");
+        susturNeden.hidden = kaldirilabilir;
+      }
+      if (kaldir) {
+        kaldir.disabled = !kaldirilabilir;
+      }
+    }
+
     dugum = el("rozetler");
     if (dugum && gorunum.rozetler instanceof Array) {
       bosalt(dugum);

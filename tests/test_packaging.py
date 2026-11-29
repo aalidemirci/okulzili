@@ -321,6 +321,20 @@ class PackagingDefinitionTests(unittest.TestCase):
         self.assertIn("make_version_info.py", build_script)
         self.assertNotIn('$python = "python"', build_script)
 
+    def test_windows_uninstaller_removes_firewall_rule(self) -> None:
+        # Faz 11.4: kuralı uygulama yazar, kaldırıcı siler; ad tek kaynaktan eşlenir.
+        from okul_zili.firewall import RULE_NAME
+
+        script = (ROOT / "packaging" / "windows" / "okul-zili.iss").read_text(encoding="utf-8")
+        uninstall = script[script.index("[UninstallRun]") :]
+        lines = [line for line in uninstall.splitlines() if "netsh.exe" in line]
+        self.assertEqual(1, len(lines))
+        self.assertIn(f'advfirewall firewall delete rule name=""{RULE_NAME}"""', lines[0])
+        self.assertIn("runhidden", lines[0])
+        self.assertIn('RunOnceId: "RemoveOkulZiliFirewallRule"', lines[0])
+        # Kurucu kural EKLEMEZ: kural yalnız yönetici paneli ağa açınca yazılır.
+        self.assertNotIn("add rule", script)
+
     def test_windows_logon_task_allows_battery_operation(self) -> None:
         script = (ROOT / "src" / "okul_zili" / "autostart.py").read_text(
             encoding="utf-8"

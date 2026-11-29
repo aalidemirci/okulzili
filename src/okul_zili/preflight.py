@@ -37,6 +37,36 @@ def panel_check(state: object) -> CheckResult:
     return CheckResult("panel", level, "Yerel panel", detail)
 
 
+def firewall_check(view: object) -> CheckResult | None:
+    """Panelin güvenlik duvarı satırı (Faz 11, K7); gerekmiyorsa ``None``.
+
+    ``view`` panel denetleyicisinin ``firewall_view()`` sonucudur (``code``,
+    ``level`` ve ``text`` alanları okunur); ön kontrol güvenlik duvarını kendisi
+    sorgulamaz ve hiçbir şeyi değiştirmez. Satırlar:
+
+    * panel ağa açık ama kural yok / durumu okunamıyor / başka kapı için → uyarı,
+    * kural var ama panel ağa kapalı → uyarı (kaldırma önerisi),
+    * panel ağa açık ve kural uygun → uygun,
+    * Windows dışında panel ağa açıksa → yönergeye işaret eden bilgi satırı.
+
+    Panel ağa açık değil ve kural da yoksa satır hiç gösterilmez.
+    """
+    code = getattr(view, "code", None)
+    level = getattr(view, "level", None)
+    text = getattr(view, "text", None)
+    if code in ("gerekmez", "denetleniyor"):
+        # "denetleniyor": sorgu arka planda sürüyor; sonuç gelince satır eklenir.
+        return None
+    if level not in ("iyi", "uyarı") or not isinstance(text, str) or not text:
+        return CheckResult(
+            "panel_firewall",
+            "uyarı",
+            "Panel güvenlik duvarı",
+            "Güvenlik duvarı kuralının durumu okunamadı.",
+        )
+    return CheckResult("panel_firewall", level, "Panel güvenlik duvarı", text)
+
+
 class PreflightService:
     def __init__(
         self,

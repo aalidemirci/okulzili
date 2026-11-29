@@ -424,6 +424,10 @@ class BellScheduler:
     def events_for(self, day: date) -> tuple[BellEvent, ...]:
         return self.engine.resolve(day).events
 
+    def effective_time(self, event: BellEvent) -> datetime:
+        """Olayın etkin saati: ertelendiyse yeni saati, değilse planlanan saati (salt okunur)."""
+        return self.state.effective_time(event)
+
     def _next_pair(self, now: datetime | None = None) -> tuple[BellEvent, BellEvent] | None:
         """Sıradaki olayın (özgün, ertelenmiş saatli) çifti."""
         with self._lock:
