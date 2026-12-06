@@ -459,7 +459,10 @@ ortam bağımlılığı sınıfından. Aşağıdaki Faz 6–8 bu bulguların pla
 - [x] **7.6** `preparation_enabled` tek efendi: genel ayar kaydı oturum
   bayraklarını yalnız anahtar değiştiyse yazar.
 - [x] **7.7** Linux'ta çarpı pencereyi görev çubuğuna küçültür (AppIndicator
-  güvenilmez); SORUN-GIDERME "pencere kayboldu" maddesi.
+  güvenilmez); SORUN-GIDERME "pencere kayboldu" maddesi. *(06.12.2026, H1:
+  "güvenilmez" görünümünün kök nedeni GLib döngüsünün hiç dönmemesiydi;
+  döngü artık Tk'den pompalanıyor. Linux'ta çarpı küçültme/kapatma sorar;
+  bkz. "Harici inceleme".)*
 - [x] **7.8** Yetki boşlukları: yönetim merkezi ve profil yöneticisi
   `_require_permission`; Sesler sayfası tören düğmeleri `_apply_permissions`
   kapsamında; elle çalmada "meşgul" sonucu uyarı seviyesi; ses testi işaret
@@ -711,9 +714,9 @@ Bilerek YAPILMAYANLAR ve açık kalanlar:
   eşitlenmeli.
 - Paketli (PyInstaller) exe derlenmedi: `build.ps1` zincirindeki
   `--panel-kontrol` adımı ve paket içi varlık yolu (`assets/panel`) ilk
-  derlemede doğrulanacak. Linux `.deb` doğrulama betiğine
+  derlemede doğrulanacak. ~~Linux `.deb` doğrulama betiğine
   (`verify-linux-install.sh`) ve `verify-windows-install.ps1`'e
-  `--panel-kontrol` eklenmedi.
+  `--panel-kontrol` eklenmedi.~~ *(06.12.2026, H6: iki betiğe de eklendi.)*
 - Python 3.10/3.11 ve Linux'ta koşulmadı (bu makinede yalnız 3.12/Windows);
   CI doğrulayacak. Linux'ta `SO_REUSEADDR` yolu ve 0o600 izni CI'da.
 - Yeni pencereler (`PanelSettingsDialog`, `PanelPasswordDialog`) yalnız
@@ -723,11 +726,11 @@ Bilerek YAPILMAYANLAR ve açık kalanlar:
   tören/tatbikat sesini onay penceresi göstermeden `confirmed=True` ile
   çalıyor (görünür davranış değişmesin diye); U3'ün yerel yarısını tam
   kapatmak için bu iki çağrıya onay eklenebilir.
-- Önceden var olan, kapsam dışı: hazırlanmış bir yedek içe aktarımda veri
+- ~~Önceden var olan, kapsam dışı: hazırlanmış bir yedek içe aktarımda veri
   dizinindeki diğer korunan dosyaları (`profiller.json`,
   `giris-denemeleri.json`, `calisma-durumu.json`) ezebilir; yalnız
-  `uzak-erisim.json` için kapatıldı. Genelleme küçük bir iş, karar proje
-  sahibinde.
+  `uzak-erisim.json` için kapatıldı.~~ *(06.12.2026, H5b: kapatıldı —
+  yedek yalnız `sesler/<ad>.wav` taşır, ses dışı girdi yedeği reddeder.)*
 - Bilinen sınırlar (MIMARI'de yazılı): panel girişi ve bağlantı yuvaları
   yerel hizmet reddine açık (ortak sayacı besleyen yerel süreç doğru
   parolayı bileni de bekletir, günde 20 hatadan sonra her denemesiyle
@@ -1010,6 +1013,72 @@ değiştirilebilir, kod bu seçimlerle yazıldı):**
 
 Karar hâlâ proje sahibinde: sürüm numarası (0.9.2 mi 0.10.0 mı), yukarıdaki
 ertelenenlerin hangi sürümde ele alınacağı.
+
+### Harici inceleme (06.12.2026) — H1–H6
+
+Harici bir kod incelemesinin altı bulgusu kod üzerinden bağımsız doğrulandı
+(her biri için ayrıca şüpheci ikinci görüş alındı); doğrulanan her sorun
+önce kırmızı yanan bir `unittest` regresyon testiyle gösterildi, sonra
+düzeltildi. Gömülü `src/pystray/` ve `vendor/` değişmedi.
+
+- [x] **H1 Tepsi.** (a) GTK/AppIndicator arka uçlarında `run_detached` GLib
+  döngüsü başlatmıyor, `@mainloop` işleri (simgeyi göster, menü, bildirim,
+  durdur) Tk altında hiç işlenmiyordu → GLib varsayılan bağlamı
+  `root.after` ile ana iş parçacığında pompalanır; `gi` yoksa tepsi yok
+  sayılır. (b) Linux'ta tepsi "var" sanıldığı için çarpı yalnız küçültüyor,
+  arayüzden çıkış yolu kalmıyordu → `tray.close_button_action`: yalnız
+  Windows + hazır tepside gizle, aksi hâlde küçült/kapat sor. (c) Hazır
+  olmadan ölen arka uçta daemon olmayan kurulum iş parçacığı sonsuza dek
+  bekliyor, `available` yanlışlıkla True oluyordu → `okul_zili` içinde
+  `pystray.Icon` alt sınıfı (hemen biten kurulum iş parçacığı, hazır olma
+  Event'i, 5 sn zaman aşımı, geç hazır olan simge kendini kapatır).
+  (d) `--tepsi-kontrol` `stop()` çağırmıyordu; kaynaktan Windows'ta süreç
+  asılı kalıyordu (gözlendi) → `try/finally stop()`, hazır olmazsa 3.
+  Win32 `_run` iş parçacığı bilerek daemon yapılmadı (çıkışta simge
+  silinmezdi). Açık: Pardus VM'de simgenin gerçekten göründüğü ve menünün
+  çalıştığı denenmeli (sahte modüllerle sınandı).
+- [x] **H2 Güvenlik duvarı sonuç kaydı.** "kur" sonucu yalnız kuralın var
+  olmasına bakılarak kaydediliyordu; eski kapıdaki (ya da devre dışı/Ortak
+  profilli) kural yeni kapı için erken "kural yazıldı" kaydı düşürüyordu →
+  sonuç yalnız istekten sonra başlatılan sorguda ve kural hedef kapıyla
+  tam/kusursuz eşleşince düşer; 10 dk'da gelmeyen sonuç sessizce bırakılır.
+  Ayrıca `test_remove_skips_elevation_when_the_rule_is_already_absent`
+  testindeki her zaman 0 dönen sayım (`query_rule` → `query`) düzeltildi.
+  "kaldır" dalı yanlış pozitif (hedef "yok"un kendisi).
+- [x] **H3 Aynı güne iki planlı sınav.** Ders zillerini tümüyle susturan
+  ikinci sınav birincinin anonslarını da siliyordu (`events = []`) →
+  temel olaylar ile sınav anonsları ayrı tutulur, sonuç sıradan bağımsız.
+  Kurallar arası pencere çakışması kaydetmede engellenir
+  (`domain.exam_window_conflicts`); `SchoolConfig.validate`'e bilinçli
+  konmadı. Eski ayar/yedekten gelebilecek çakışık çift için yayın kapısı
+  (`services._ring_gate`) artık pencereleri kural başına eşler (diff
+  incelemesinde bulundu: ikinci sınav sürerken kapı açılıyordu). Not: tören
+  katmanı aynı saat/sıradaki sınav anonsunu da değiştirir — en üst katman
+  olarak bilinçli bırakıldı, MIMARI'ye yazıldı.
+- [x] **H4 Denetim izi / günlük etiketleri.** Saatlik tekrar özeti özgün
+  `ayrinti`yı eziyordu; açık `ayrinti` verilen kayıtta `neden`/`dinleyici`
+  düşüyordu; `adres_yok`, `kapi_kullanimda`, `hata` etiketsizdi (ekranda
+  "kapı kullanımda — kapi kullanimda"); dışa aktarımda güvenlik duvarı
+  eylemi/durumu ve kilit türü ham koddu → hepsi düzeltildi, panel
+  modüllerinin her kodunun Türkçe etiketi olduğunu kaynak ağacından
+  denetleyen kapsam testi eklendi. Açık (küçük): adres yokken
+  `remote_panel` `neden="soket"` yazıyor; ekranda "soket hatası — seçili
+  ağ adresi bu bilgisayarda yok" görünür. Ayrı bir kod (`adres_yok`)
+  önerilir.
+- [x] **H5a Olay günlüğü dışa aktarımı.** Ham `okul-zili.jsonl` maskesiz
+  istemci adresleriyle kopyalanıyordu → dışa aktarılan dosyada adresler
+  denetim iziyle aynı kuralla maskelenir. Yetki eklenmedi (nöbetçinin
+  destek için günlük göndermesi korunur; ekran ve dosya zaten aynı
+  kullanıcıya açık). "Pilot günlüğünü çözümle" dosya yazmıyor, adres
+  okumuyor: değişmedi.
+- [x] **H5b Yedekten durum dosyası ezme.** Yukarıdaki Faz 10 açık notu
+  kapatıldı: yedek yalnız `sesler/<ad>.wav` taşır; ses dışı tek girdi
+  yedeği bütünüyle reddeder; dışa aktarma da durum dosyasını gösteren ses
+  yolunu atlar.
+- [x] **H6 Kurulum doğrulama betikleri.** İki betik de `--panel-kontrol`
+  koşar; Linux'ta her öz-test `timeout 20` ile sınırlı, zaman aşımı
+  başarısızlık sayılır. Açık: betikler gerçek kurulumda (Windows paketli
+  exe, Pardus `.deb`) bu oturumda koşulmadı.
 
 ---
 

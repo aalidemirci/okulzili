@@ -575,6 +575,75 @@ class DateRule:
         )
 
 
+def _first_shared_exam_day(first: DateRule, second: DateRule) -> date | None:
+    """İki planlı sınavın ikisinin de çaldığı ilk günü bulur; yoksa None."""
+    assert first.exam_plan is not None and second.exam_plan is not None
+    start = max(first.start, second.start)
+    end = min(first.end, second.end)
+    shared = set(first.exam_plan.weekdays) & set(second.exam_plan.weekdays)
+    if start > end or not shared:
+        return None
+    # Hafta günleri 7 günde bir yinelenir; ilk hafta yeterlidir.
+    for offset in range(min(7, (end - start).days + 1)):
+        day = start + timedelta(days=offset)
+        if day.weekday() in shared:
+            return day
+    return None
+
+
+def exam_window_conflicts(
+    rules: Iterable[DateRule],
+    candidate: DateRule,
+    *,
+    exclude_name: str | None = None,
+) -> list[str]:
+    """Kaydedilecek planlı sınavın pencereleri başka planlı sınavla çakışıyor mu?
+
+    Yalnız kaydetme yolunda çağrılır; ``SchoolConfig.validate``'e eklenmez ki
+    bugün geçerli sayılan ayar dosyaları yüklenemez hâle gelmesin. İki kural
+    ancak ikisi de etkin planlı sınavsa, tarih aralıkları ve hafta günleri en az
+    bir günde kesişiyorsa ve pencereleri (hazırlık anonsundan süre bitimine,
+    uçlar dahil — ``ExamPlan.validate`` ile aynı ölçüt) örtüşüyorsa çakışır.
+    Yayın kapısı (``services._ring_gate``) sınav pencerelerini iç içe olmayan
+    ardışık çiftler varsaydığından bu denetim zorunludur. ``exclude_name``
+    düzenlenen kuralın kendisini dışarıda bırakır. Çakışma başına bir Türkçe
+    ileti döner; boş liste çakışma yok demektir.
+    """
+    if not candidate.enabled or not candidate.is_planned_exam:
+        return []
+    assert candidate.exam_plan is not None
+    candidate_windows = candidate.exam_plan.windows()
+    messages: list[str] = []
+    for rule in rules:
+        if rule is candidate or not rule.enabled or not rule.is_planned_exam:
+            continue
+        if exclude_name is not None and rule.name == exclude_name:
+            continue
+        assert rule.exam_plan is not None
+        day = _first_shared_exam_day(candidate, rule)
+        if day is None:
+            continue
+        for opening, closing in candidate_windows:
+            clash = next(
+                (
+                    (other_open, other_close)
+                    for other_open, other_close in rule.exam_plan.windows()
+                    if opening <= other_close and other_open <= closing
+                ),
+                None,
+            )
+            if clash is None:
+                continue
+            messages.append(
+                f"“{candidate.name}” sınavının {opening.strftime('%H:%M')}–{closing.strftime('%H:%M')} "
+                f"penceresi “{rule.name}” sınavının {clash[0].strftime('%H:%M')}–{clash[1].strftime('%H:%M')} "
+                f"penceresiyle çakışıyor (ilk ortak gün {day.strftime('%d.%m.%Y')}). "
+                "Aynı güne düşen sınavların saatleri (hazırlık anonsundan süre bitimine) ayrı olmalıdır."
+            )
+            break
+    return messages
+
+
 @dataclass(slots=True)
 class SchoolConfig:
     schema_version: int

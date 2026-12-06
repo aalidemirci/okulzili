@@ -34,7 +34,7 @@ from pathlib import Path
 import re
 import threading
 import time
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, NamedTuple
 
 from . import firewall
 from .event_log import log_event
@@ -451,6 +451,22 @@ FIREWALL_CACHE_SECONDS = 60.0
 # Ağ dinleyicisi kapısı kuralı kendiliğinden bu aralıkla yeniden okur (kural
 # dışarıdan silinir ya da devre dışı bırakılırsa birkaç dakikada fark edilir).
 FIREWALL_GATE_REFRESH_SECONDS = 300.0
+# Yükseltilmiş alt sürecin sonucu en çok bu süre beklenir; sonra bekleyen istek
+# sessizce bırakılır (sonradan elle eklenen kural bu isteğe yazılmaz).
+FIREWALL_PENDING_SECONDS = 600.0
+
+
+class _FirewallRequest(NamedTuple):
+    """Sonucu henüz görülmemiş kural kurma/kaldırma isteği."""
+
+    action: str  # "kur" | "kaldir"
+    port: int
+    # İstek anında önbellekteki kural durumu: "kur" sonucu bundan farklı bir
+    # sorgu gelmeden kaydedilmez (alt süreç bitmeden eski kural "yazıldı" sayılmaz).
+    baseline: Any
+    # İstek nesli: yalnız bu nesilde ya da sonra BAŞLATILAN sorgu sonucu değerlendirir.
+    generation: int
+    started: float
 
 # Ağ dinleyicisi kapısı (K7): Windows'ta kural yokken ağ adresinde dinlemeye
 # başlamak Windows'un kendi "erişime izin ver" penceresini açar; o pencere
@@ -542,6 +558,17 @@ def firewall_block_reason(status: Any | None, port: int, *, checked: bool = True
         or (rule_port is not None and rule_port != port)
     )
     return FIREWALL_GATE_MISMATCH if defect else None
+
+
+def _rule_suitable(status: Any | None, port: int) -> bool:
+    """Kural bu kapı için kesin ve kusursuz mu (kartın "uygun" ölçütü)?"""
+    if status is None:
+        return False
+    try:
+        exact = bool(status.matches(port))
+    except Exception:
+        return False
+    return exact and firewall_block_reason(status, port) is None
 
 FIREWALL_UAC_NOTE = (
     "Windows “Bu uygulamanın cihazınızda değişiklik yapmasına izin veriyor musunuz?” "
@@ -809,7 +836,9 @@ class PanelController:
         self._fw_lock = threading.Lock()
         self._fw_status: Any | None = None
         self._fw_checked_at: float | None = None
-        self._fw_pending: tuple[str, int] | None = None
+        self._fw_pending: _FirewallRequest | None = None
+        # Her kur/kaldır isteğinde artar; sorgu başlarken okunur.
+        self._fw_request_gen = 0
         self._fw_refreshing = False
         # Kural bu çalışmada en az bir kez sorgulandı mı (sonuç eskimiş olsa da)?
         self._fw_seen = False
@@ -1286,6 +1315,8 @@ class PanelController:
             )
             if fresh and not refresh:
                 return self._fw_status
+            # Bu sorgu hangi istek neslinden SONRA başladı?
+            generation = self._fw_request_gen
         try:
             status = self._firewall.query_rule()
         except Exception:
@@ -1304,18 +1335,36 @@ class PanelController:
             self._fw_checked_at = time.monotonic()
             self._fw_seen = True
             after = firewall_block_reason(status, port)
-            pending, port = self._fw_pending or ("", 0)
+            request = self._fw_pending
             reached = ""
-            value = str(getattr(getattr(status, "state", None), "value", ""))
-            if pending == "kur" and value == "var":
-                reached = "var"
-            elif pending == "kaldir" and value == "yok":
-                reached = "yok"
-            if reached:
-                self._fw_pending = None
-        if reached:
+            if request is not None and time.monotonic() - request.started > FIREWALL_PENDING_SECONDS:
+                # Sonuç süresinde gelmedi (alt süreç başarısız olmuş olabilir):
+                # istek sessizce bırakılır, günlüğe sonuç yazılmaz.
+                self._fw_pending = request = None
+            if request is not None and generation >= request.generation:
+                value = str(getattr(getattr(status, "state", None), "value", ""))
+                if request.action == "kur":
+                    # Yalnız hedef kapıyla TAM ve kusursuz eşleşen kural "yazıldı"
+                    # sayılır (kartın "uygun" ölçütü); istek anında da uygun olan
+                    # kural, sorgu farklı bir durum görmeden sonuç sayılmaz.
+                    if (
+                        _rule_suitable(status, request.port)
+                        and not (
+                            _rule_suitable(request.baseline, request.port)
+                            and status == request.baseline
+                        )
+                    ):
+                        reached = "var"
+                elif request.action == "kaldir" and value == "yok":
+                    reached = "yok"
+                if reached:
+                    self._fw_pending = None
+        if reached and request is not None:
             # Yükseltilmiş alt sürecin sonucu: kural gerçekten yazıldı / silindi.
-            log_event(self._logger, "panel_guvenlik_duvari", eylem=pending, kapi=port, durum=reached)
+            log_event(
+                self._logger, "panel_guvenlik_duvari",
+                eylem=request.action, kapi=request.port, durum=reached,
+            )
         if before != after or differs:
             self._firewall_changed(before, after)
         return status
@@ -1553,7 +1602,16 @@ class PanelController:
         started = bool(getattr(result, "ok", False))
         with self._fw_lock:
             self._fw_checked_at = None
-            self._fw_pending = (action, port) if started else None
+            # ``_fw_status`` sıfırlanmaz (ağ kapısı önbelleği kullanmaya devam eder);
+            # nesil artar ki istekten önce başlamış bir sorgu sonucu belirlemesin.
+            self._fw_request_gen += 1
+            self._fw_pending = (
+                _FirewallRequest(
+                    action, int(port), self._fw_status, self._fw_request_gen, time.monotonic()
+                )
+                if started
+                else None
+            )
         log_event(
             self._logger,
             "panel_guvenlik_duvari",

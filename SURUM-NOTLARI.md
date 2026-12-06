@@ -1,5 +1,19 @@
 # Sürüm Notları
 
+## Yayımlanmamış — Harici inceleme düzeltmeleri (06.12.2026)
+
+Harici bir kod incelemesinin altı bulgusu (DEGERLENDIRME-VE-PLAN.md, H1–H6) doğrulandı ve düzeltildi. Sürüm numarası henüz yükseltilmedi. Linux tepsisi ve kurulum doğrulama betikleri bu makinede (Windows) yalnız sahte modüllerle ve sözdizimi denetimiyle sınandı; Pardus'ta gerçek tepsi simgesi henüz denenmedi.
+
+- **Sistem tepsisi:** tepsi simgesi artık yalnız gerçekten hazır olduğunda "çalışıyor" sayılır; hazır olamayan simge süreci asılı bırakmaz. Pardus/Linux'ta (AppIndicator) simge, menü ve bildirimler için gereken döngü artık işletiliyor.
+- **Pencereyi kapatma (Linux):** çarpı düğmesi artık "Pencere küçültülsün mü?" diye sorar: **Evet** görev çubuğuna küçültür, **Hayır** onayla uygulamayı kapatır. Önceden tepsi simgesi görünmeyen masaüstünde uygulamayı arayüzden kapatmanın yolu yoktu. Windows'ta davranış değişmedi.
+- **`--tepsi-kontrol`:** öz-test simgeyi kapatıp çıkar; kaynaktan çalıştırıldığında süreç artık asılı kalmaz.
+- **Güvenlik duvarı kaydı:** kapı değiştirilip "Kuralı güncelle" denildiğinde, eski kapıdaki kural yüzünden günlüğe erken ve yanlış "kural yazıldı" kaydı düşmesi düzeltildi; kayıt artık kural yeni kapıyla tam eşleşince düşer.
+- **Aynı güne iki planlı sınav:** ders zillerini tümüyle susturan ikinci sınav artık birinci sınavın anonslarını silmiyor; kuralların sırası sonucu değiştirmiyor. Aynı güne düşen başka bir sınavla saatleri (hazırlık anonsundan süre bitimine) çakışan sınav planı kaydedilmez ("Sınav saatleri çakışıyor").
+- **Denetim izi ve olay günlüğü:** saatlik tekrar özeti kaydın nedenini/ayrıntısını koruyor; ağ dinleyicisi hatalarında neden ve dinleyici bilgisi kaybolmuyor; "adres yok", "kapı kullanımda" gibi kodlar ekranda ve dışa aktarımda Türkçe ve tekrarsız; güvenlik duvarı kayıtlarının eylemi ve durumu ile giriş kilidinin türü dışa aktarımda Türkçe.
+- **Olay günlüğünü dışa aktarma:** dışa aktarılan dosyada ağ adreslerinin son bölümü gizlenir (ör. `192.168.1.x`); ekrandaki görünüm değişmedi.
+- **Yedekten geri yükleme:** yedek yalnız ayar ve ses dosyalarını (`sesler/*.wav`) taşır; ses dışı bir dosya (ör. `profiller.json`) içeren hazırlanmış yedek hiç uygulanmaz ve veri dizininde hiçbir şey değişmez.
+- **Kurulum doğrulama betikleri:** Windows ve Linux doğrulama betikleri yerel panel öz-testini (`--panel-kontrol`) de koşar; Linux betiğinde her öz-test 20 saniyeyle sınırlı, asılı kalan öz-test başarısız sayılır.
+
 ## Yayımlanmamış — Zemin sağlamlaştırma (Faz 9)
 
 27.11.2026 üçüncü denetiminin (DEGERLENDIRME-VE-PLAN.md, U1–U14) düzeltmeleri. Yerel ağ panelinden bağımsızdır; sürüm numarası henüz yükseltilmedi.

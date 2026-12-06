@@ -947,6 +947,40 @@ class PanelPackagingTests(unittest.TestCase):
         self.assertIn("assets/panel/*.css", project)
         self.assertIn("assets/panel/*.js", project)
 
+    def test_install_verifiers_run_panel_self_test(self) -> None:
+        # Bulgu 6: --panel-kontrol kurulum doğrulama betiklerinde de koşar;
+        # bayrak yorumda ya da iletide değil, gerçekten koşulan listede olmalı.
+        win = (ROOT / "tools" / "verify-windows-install.ps1").read_text(encoding="utf-8")
+        win_line = next(
+            line for line in win.splitlines() if line.lstrip().startswith("foreach ($argument in @(")
+        )
+        self.assertIn('"--panel-kontrol"', win_line)
+        self.assertIn("WaitForExit(10000)", win)
+
+        lin = (ROOT / "tools" / "verify-linux-install.sh").read_text(encoding="utf-8")
+        lin_lines = lin.splitlines()
+        first_group = next(
+            line for line in lin_lines if line.lstrip().startswith("for argument in --paket-kontrol")
+        )
+        # Grafik oturum gerektirmez: DISPLAY bloğundan önceki ilk grupta koşar.
+        self.assertIn("--panel-kontrol", first_group.replace(";", " ").split())
+        self.assertLess(lin.index(first_group), lin.index('if [ -n "${DISPLAY:-}'))
+        gui_group = next(
+            line for line in lin_lines if line.lstrip().startswith("for argument in --tepsi-kontrol")
+        )
+        self.assertNotIn("--panel-kontrol", gui_group.replace(";", " ").split())
+        # Asılı kalan öz-test (grafik olanlar dahil) başarılı sayılmaz (7.10):
+        # her çağrı timeout ile sınırlanır, 124 çıkış kodu zaman aşımı iletisi verir.
+        invocations = [line for line in lin_lines if "/usr/bin/okul-zili \"$" in line]
+        self.assertTrue(invocations)
+        for line in invocations:
+            self.assertIn("timeout 20 /usr/bin/okul-zili", line)
+        for group in (first_group, gui_group):
+            body = lin_lines[lin_lines.index(group) + 1].strip()
+            self.assertEqual('run_self_test "$argument"', body)
+        self.assertIn('if [ "$status" -eq 124 ]; then', lin)
+        self.assertIn("zaman aşımı", lin)
+
 
 if __name__ == "__main__":
     unittest.main()

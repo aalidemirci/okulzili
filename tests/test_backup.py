@@ -3,7 +3,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import tempfile
 import unittest
@@ -258,20 +258,21 @@ class PanelSettingsExclusionTests(unittest.TestCase):
         self.target_dir.mkdir()
         panel = self.target_dir / REMOTE_ACCESS_FILE_NAME
         panel.write_bytes(self.PANEL_BYTES)
-        crafted = self.crafted_bundle("dosyalar/takma-ad.dat")
+        crafted = self.crafted_bundle("dosyalar/sesler/takma-ad.wav")
         real_samefile = Path.samefile
 
         def fake_samefile(first: Path, other: object) -> bool:
-            if first.name == "takma-ad.dat":
+            if first.name == "takma-ad.wav":
                 return True
             return real_samefile(first, other)
 
-        (self.target_dir / "takma-ad.dat").write_bytes(b"ESKI")
+        (self.target_dir / "sesler").mkdir(exist_ok=True)
+        (self.target_dir / "sesler" / "takma-ad.wav").write_bytes(b"ESKI")
         with mock.patch.object(Path, "samefile", fake_samefile):
             with self.assertRaises(BackupError):
                 import_bundle(crafted, self.target_dir)
         self.assertEqual(self.PANEL_BYTES, panel.read_bytes())
-        self.assertEqual(b"ESKI", (self.target_dir / "takma-ad.dat").read_bytes())
+        self.assertEqual(b"ESKI", (self.target_dir / "sesler" / "takma-ad.wav").read_bytes())
 
 
 class AuditTrailExclusionTests(PanelSettingsExclusionTests):
@@ -340,9 +341,9 @@ class AuditTrailExclusionTests(PanelSettingsExclusionTests):
 
     def test_export_skips_alias_that_resolves_to_audit_trail(self) -> None:
         self.write_trail(self.source_dir)
-        (self.source_dir / "takma-ad.wav").write_bytes(b"TAKMA-AD-ICERIGI")
+        (self.source_dir / "sesler" / "takma-ad.wav").write_bytes(b"TAKMA-AD-ICERIGI")
         sounds = dict(self.config.sounds)
-        sounds["ogretmen"] = "takma-ad.wav"
+        sounds["ogretmen"] = "sesler/takma-ad.wav"
         config = dataclasses.replace(self.config, sounds=sounds)
         real_samefile = Path.samefile
 
@@ -354,7 +355,7 @@ class AuditTrailExclusionTests(PanelSettingsExclusionTests):
         with mock.patch.object(Path, "samefile", fake_samefile):
             export_bundle(config, self.source_dir, self.bundle)
         with zipfile.ZipFile(self.bundle, "r") as archive:
-            self.assertNotIn("dosyalar/takma-ad.wav", archive.namelist())
+            self.assertNotIn("dosyalar/sesler/takma-ad.wav", archive.namelist())
 
     def test_import_does_not_create_or_change_audit_trail(self) -> None:
         self.write_trail(self.source_dir)
@@ -406,21 +407,22 @@ class AuditTrailExclusionTests(PanelSettingsExclusionTests):
         # Ad denetimini aşan bir yazım (ör. 8.3 kısa adı) döndürülmüş kuşağa
         # çözülürse ikinci savunma katmanı geri yüklemeyi durdurur.
         paths = self.write_trail(self.target_dir)
-        crafted = self.crafted_bundle("dosyalar/takma-ad.dat")
+        crafted = self.crafted_bundle("dosyalar/sesler/takma-ad.wav")
         real_samefile = Path.samefile
 
         def fake_samefile(first: Path, other: object) -> bool:
-            if first.name == "takma-ad.dat":
+            if first.name == "takma-ad.wav":
                 return Path(str(other)).name == AUDIT_TRAIL_FILE_NAME + ".2"
             return real_samefile(first, other)
 
-        (self.target_dir / "takma-ad.dat").write_bytes(b"ESKI")
+        (self.target_dir / "sesler").mkdir(exist_ok=True)
+        (self.target_dir / "sesler" / "takma-ad.wav").write_bytes(b"ESKI")
         with mock.patch.object(Path, "samefile", fake_samefile):
             with self.assertRaises(BackupError):
                 import_bundle(crafted, self.target_dir)
         for path in paths:
             self.assertEqual(self.TRAIL_BYTES, path.read_bytes())
-        self.assertEqual(b"ESKI", (self.target_dir / "takma-ad.dat").read_bytes())
+        self.assertEqual(b"ESKI", (self.target_dir / "sesler" / "takma-ad.wav").read_bytes())
 
     def test_live_trail_survives_restore_and_keeps_recording(self) -> None:
         export_bundle(self.config, self.source_dir, self.bundle)
@@ -429,6 +431,132 @@ class AuditTrailExclusionTests(PanelSettingsExclusionTests):
         import_bundle(self.bundle, self.target_dir)
         self.assertTrue(trail.record("panel_cikis", kaynak="192.168.1.37"))
         self.assertEqual(["eylem", "panel_cikis"], [item["olay"] for item in trail.read_recent()])
+
+
+class SoundOnlyRestoreTests(unittest.TestCase):
+    """5b: ``dosyalar/`` altında yalnız ``sesler/<ad>.wav`` taşınır.
+
+    Hazırlanmış bir yedek, ses dosyası kılığında uygulama durum dosyalarını
+    (PIN özetleri, giriş denemesi sayaçları, güncelleme durumu…) veri
+    dizinine yazamaz; elle düzenlenmiş bir ayar da bu dosyaları paylaşım
+    yedeğine sokamaz.
+    """
+
+    PIN_BYTES = b'{"profiller": [{"ad": "nobetci", "pin_ozeti": "bu-okulun-pin-ozeti"}]}\n'
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.source_dir = self.root / "kaynak"
+        self.target_dir = self.root / "hedef"
+        self.config = default_config()
+        for relative in self.config.sounds.values():
+            write_wave(self.source_dir / relative)
+        self.bundle = self.root / "okul.okulzili"
+
+    def crafted_bundle(self, extra_name: str, data: bytes = b"SALDIRGAN") -> Path:
+        return PanelSettingsExclusionTests.crafted_bundle(self, extra_name, data)  # type: ignore[arg-type]
+
+    def snapshot(self, directory: Path) -> dict[str, bytes]:
+        return {
+            str(item.relative_to(directory)): item.read_bytes()
+            for item in directory.rglob("*")
+            if item.is_file()
+        }
+
+    def test_crafted_bundle_with_non_sound_file_is_rejected_without_changes(self) -> None:
+        for name in (
+            "dosyalar/profiller.json",
+            "dosyalar/giris-denemeleri.json",
+            "dosyalar/calisma-durumu.json",
+            "dosyalar/guncelleme-denetimi.json",
+            "dosyalar/arayuz.json",
+            "dosyalar/ayarlar.json",
+            "dosyalar/okul-zili.lock",
+            "dosyalar/gunlukler/okul-zili.jsonl",
+            "dosyalar/alt/x.wav",
+            "dosyalar/x.wav",
+            "dosyalar/sesler/alt/x.wav",
+            "dosyalar/sesler/x.mp3",
+            "dosyalar/sesler/x.wav.json",
+            "dosyalar/sesler/.wav",
+            "dosyalar/sesler/profiller.json",
+            "dosyalar/Sesler/x.wav",
+        ):
+            with self.subTest(name=name):
+                shutil.rmtree(self.target_dir, ignore_errors=True)
+                self.target_dir.mkdir()
+                (self.target_dir / "profiller.json").write_bytes(self.PIN_BYTES)
+                (self.target_dir / "sesler").mkdir()
+                (self.target_dir / "sesler" / "ogretmen.wav").write_bytes(b"ESKI")
+                before = self.snapshot(self.target_dir)
+                crafted = self.crafted_bundle(name)
+                committed: list[object] = []
+                with self.assertRaises(BackupError) as caught:
+                    import_bundle(crafted, self.target_dir, commit=committed.append)
+                self.assertIn("ses dışı dosya", str(caught.exception))
+                self.assertIn("geri yüklenmedi", str(caught.exception))
+                self.assertEqual([], committed)
+                # Yarım uygulama yok: veri dizininde hiçbir dosya değişmez.
+                self.assertEqual(before, self.snapshot(self.target_dir))
+                self.assertEqual(
+                    ["profiller.json", "sesler"],
+                    sorted(item.name for item in self.target_dir.iterdir()),
+                )
+
+    def test_legitimate_bundle_with_extra_sound_restores(self) -> None:
+        for name in ("dosyalar/sesler/ek-anons.wav", "dosyalar/sesler/EK-ANONS.WAV"):
+            with self.subTest(name=name):
+                shutil.rmtree(self.target_dir, ignore_errors=True)
+                crafted = self.crafted_bundle(name, b"RIFF")
+                restored = import_bundle(crafted, self.target_dir)
+                self.assertEqual(self.config.to_dict(), restored.to_dict())
+                self.assertEqual(
+                    b"RIFF", (self.target_dir / PurePosixPath(name).relative_to("dosyalar")).read_bytes()
+                )
+
+    def test_export_contains_every_default_sound(self) -> None:
+        export_bundle(self.config, self.source_dir, self.bundle)
+        with zipfile.ZipFile(self.bundle, "r") as archive:
+            names = set(archive.namelist())
+        expected = {"dosyalar/" + relative for relative in self.config.sounds.values()}
+        self.assertEqual(set(), expected - names)
+        restored = import_bundle(self.bundle, self.target_dir)
+        for relative in self.config.sounds.values():
+            self.assertTrue((self.target_dir / relative).is_file(), relative)
+        self.assertEqual(self.config.to_dict(), restored.to_dict())
+
+    def test_export_skips_sound_path_pointing_to_state_file(self) -> None:
+        (self.source_dir / "profiller.json").write_bytes(self.PIN_BYTES)
+        (self.source_dir / "giris-denemeleri.json").write_bytes(self.PIN_BYTES)
+        (self.source_dir / "alt").mkdir()
+        (self.source_dir / "alt" / "x.wav").write_bytes(self.PIN_BYTES)
+        (self.source_dir / "sesler" / "profiller.json").write_bytes(self.PIN_BYTES)
+        for spelling in (
+            "profiller.json",
+            "PROFILLER.JSON",
+            "./profiller.json",
+            "sesler/../profiller.json",
+            "giris-denemeleri.json",
+            "alt/x.wav",
+            "sesler/profiller.json",
+        ):
+            with self.subTest(spelling=spelling):
+                sounds = dict(self.config.sounds)
+                sounds["ogretmen"] = spelling
+                config = dataclasses.replace(self.config, sounds=sounds)
+                export_bundle(config, self.source_dir, self.bundle)
+                with zipfile.ZipFile(self.bundle, "r") as archive:
+                    names = archive.namelist()
+                    payload = b"".join(archive.read(name) for name in names)
+                self.assertNotIn(b"bu-okulun-pin-ozeti", payload)
+                self.assertFalse(
+                    [name for name in names if name.startswith("dosyalar/") and not name.startswith("dosyalar/sesler/")]
+                )
+                self.assertNotIn("dosyalar/sesler/profiller.json", names)
+                # Diğer sesler yine yedeğe girer.
+                self.assertIn("dosyalar/sesler/ogrenci.wav", names)
 
 
 if __name__ == "__main__":

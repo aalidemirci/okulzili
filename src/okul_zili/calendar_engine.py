@@ -38,6 +38,11 @@ class CalendarEngine:
     bindirilir: planın hafta günlerinde, her sınav penceresindeki (hazırlık
     anonsundan süre bitimine) temel olaylar susar ve yerine sınav anonsları
     çalar; ``keep_lesson_bells`` kapalıysa günün temel olaylarının tümü susar.
+    Aynı güne birden çok planlı sınav düşerse her biri yalnız temel olayları
+    susturur; sınav anonsları birbirini silmez ve sonuç kuralların sırasından
+    bağımsızdır (aynı ``event_id``'li anons bir kez çalar). Kurallar arası
+    pencere çakışması kaydetmede engellenir (``domain.exam_window_conflicts``).
+    Tören katmanı en üsttedir ve aynı saat/sıradaki sınav anonsunu da değiştirir.
     Planı olmayan eski tip sınav kuralı temel katmanda kalır.
 
     Her olay kendisini üreten kuralın adını ``source`` olarak taşır; günün
@@ -77,21 +82,32 @@ class CalendarEngine:
             suppressed = ()
             base_specs = self._eligible_weekly_specs(day, self.config.combined_weekly(day.weekday()))
 
-        events = list(self._materialize(day, base_specs, base_source))
+        # Sınav kuralları YALNIZ temel olayları susturur; sınav anonsları ayrı
+        # listede birikir ve birbirini süzmez. Aksi hâlde keep_lesson_bells
+        # kapalı ikinci sınav, aynı günkü önceki sınavın anonslarını silerdi
+        # ve sonuç kuralların sırasına (dolayısıyla adına) bağlı olurdu.
+        base_events = list(self._materialize(day, base_specs, base_source))
+        exam_events: dict[str, BellEvent] = {}
         for rule in exams:
             plan = rule.exam_plan
             assert plan is not None
             if plan.keep_lesson_bells:
                 windows = plan.windows()
-                events = [
+                base_events = [
                     event
-                    for event in events
+                    for event in base_events
                     if not any(opening <= event.scheduled_at.time() <= closing for opening, closing in windows)
                 ]
             else:
-                events = []
-            events.extend(self._materialize(day, rule.events, rule.name))
+                base_events = []
+            for event in self._materialize(day, rule.events, rule.name):
+                # Birebir aynı anons (aynı event_id) iki kuraldan gelirse bir
+                # kez çalar; ilk görülen kural kaynak olarak kalır.
+                exam_events.setdefault(event.event_id, event)
             applied.append(rule.name)
+        events = [*base_events, *exam_events.values()]
+        # Tören katmanı en üsttedir: aynı saat/sıra anahtarındaki olayı —
+        # temel zil ya da sınav anonsu fark etmeksizin — değiştirir.
         for rule in ceremonies:
             occupied = {(spec.at, spec.sequence) for spec in rule.events}
             events = [

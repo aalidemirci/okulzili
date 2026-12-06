@@ -402,17 +402,19 @@ class BellService:
             events = self._effective_events(current.date())
         except Exception:
             return CODE_GATE_HOURS, GATE_MESSAGES[CODE_GATE_HOURS]
-        opened: datetime | None = None
+        # Pencereler kural (``source``) başına eşlenir: tek kuralın pencereleri
+        # çakışamaz (ExamPlan.validate), ama iki kuralın pencereleri eski bir
+        # ayar dosyasında ya da yedekte çakışık olabilir; o zaman birinci
+        # sınavın "bitti" anonsu ikinci sınavın penceresini kapatmamalıdır.
+        opened: dict[str, datetime] = {}
         for moment, event in events:
             if event.sound_id in (EXAM_SOUND_PREPARATION, EXAM_SOUND_START):
-                if opened is None:
-                    opened = moment
+                opened.setdefault(event.source, moment)
             elif event.sound_id == EXAM_SOUND_END:
-                start = opened if opened is not None else moment
-                opened = None
+                start = opened.pop(event.source, moment)
                 if start <= current <= moment:
                     return CODE_GATE_EXAM, GATE_MESSAGES[CODE_GATE_EXAM]
-        if opened is not None and current >= opened:
+        if any(current >= start for start in opened.values()):
             # Bitiş anonsu olmayan sınav penceresi gün sonuna kadar açık sayılır.
             return CODE_GATE_EXAM, GATE_MESSAGES[CODE_GATE_EXAM]
         info = self._playback.current()
