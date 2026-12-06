@@ -904,7 +904,9 @@ yayımlanmaz.
   okulapp.org site metinleri (kılavuz sayfası, tanıtım) — sürüm
   yayımlanırken, sürüm rutininin 6. adımıyla birlikte yapılacak.
 
-**Doğrulanmayanlar (sürümden önce kapanmalı):**
+**Doğrulanmayanlar (0.9.2 bunlar açıkken proje sahibinin kararıyla
+yayımlandı, 06.12.2026; sürüm notlarında saha uyarısı var, adımlar
+SAHA-KABUL.md'de):**
 
 - Gerçek ağ adresinde dinleme, başka bilgisayardan gerçek bağlantı,
   öğrenci/misafir ağından erişim denemesi (SAHA-KABUL "Yerel ağ paneli").
