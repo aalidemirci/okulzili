@@ -112,10 +112,10 @@ def operational_banner(
     if paused and muted:
         return OperationalBanner(
             tone="critical",
-            badge_text="⏸  ZİLLER DURAKLATILDI · SESSİZ",
+            badge_text="‖  ZİLLER DURAKLATILDI · SESSİZ",
             message=(
-                "Ziller duraklatıldı ve “Bugün zil çalma” açık — otomatik ders zilleri "
-                "çalmayacak! Sürdürmeyi unutmayın."
+                "Ziller duraklatıldı ve “Bugün zil çalma” açık — planlı zil, anons ve "
+                "törenler çalmayacak! Sürdürmeyi unutmayın."
             ),
             show_resume=True,
             show_unmute=True,
@@ -123,9 +123,9 @@ def operational_banner(
     if paused:
         return OperationalBanner(
             tone="critical",
-            badge_text="⏸  ZİLLER DURAKLATILDI",
+            badge_text="‖  ZİLLER DURAKLATILDI",
             message=(
-                "Ziller duraklatıldı — otomatik ders zilleri şu an çalmıyor! "
+                "Ziller duraklatıldı — planlı zil, anons ve törenler şu an çalmıyor! "
                 "İşiniz bittiğinde “Zilleri sürdür”e basmayı unutmayın."
             ),
             show_resume=True,
@@ -133,10 +133,10 @@ def operational_banner(
     if muted:
         return OperationalBanner(
             tone="warning",
-            badge_text="🔇  BUGÜN ZİL ÇALMA AÇIK",
+            badge_text="BUGÜN ZİL ÇALMA AÇIK",
             message=(
-                "“Bugün zil çalma” açık — gün sonuna kadar otomatik ders zilleri "
-                "çalmayacak."
+                "“Bugün zil çalma” açık — gün sonuna kadar planlı zil, anons ve "
+                "törenler çalmayacak."
             ),
             show_unmute=True,
         )
@@ -159,24 +159,34 @@ def operational_banner(
     return None
 
 
+# Hizmet katmanının bu bilgisayardaki pencere/tepsi eylemlerine yazdığı
+# kaynak (audit_trail.LOCAL_ORIGIN ile aynı değer; Tk'siz modül bağımlılığı
+# eklememek için burada tekrarlanır, test_ui_theme eşitliği denetler).
+LOCAL_ACTION_ORIGIN = "yerel"
+
+
 def filter_log_records(
-    records: Iterable[tuple[str, str, str]],
+    records: Iterable[tuple[str, str, str, str]],
     *,
     category: str = "tumu",
     query: str = "",
 ) -> list[str]:
     """Olay günlüğü satırlarını kategori ve arama metnine göre süzer (saf işlev).
 
-    ``records`` her satır için ``(seviye, olay_kodu, bicimlenmis_satir)`` üçlüsüdür.
+    ``records`` her satır için ``(seviye, olay_kodu, kaynak, bicimlenmis_satir)``
+    dörtlüsüdür. "Panel" kategorisi ``panel_*`` olaylarını ve uzaktan yapılan
+    eylemleri (olay ``eylem``, kaynak dolu ve "yerel" değil) gösterir; ölçüt
+    denetim izindeki ``_is_remote_action`` ile aynıdır.
     """
     needle = query.strip().casefold()
     result: list[str] = []
-    for level, code, rendered in records:
+    for level, code, origin, rendered in records:
         if category == "kritik" and level != "kritik":
             continue
         if category == "uyari" and level not in ("uyarı", "kritik"):
             continue
-        if category == "panel" and not (code.startswith("panel_") or code == "eylem"):
+        remote_action = code == "eylem" and bool(origin) and origin != LOCAL_ACTION_ORIGIN
+        if category == "panel" and not (code.startswith("panel_") or remote_action):
             continue
         if needle and needle not in rendered.casefold():
             continue

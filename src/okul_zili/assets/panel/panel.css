@@ -1,13 +1,16 @@
 /* Okul Zili yerel paneli. Dış kaynak, yazı tipi ya da görsel içermez.
-   Renk paleti masaüstü uygulamasıyla (ui_theme.py) aynıdır. */
+   Renk paleti masaüstü uygulamasının (ui_theme.py) petrol/slate paletine
+   dayanır; soluk yazı ve düğme üzerine gelme tonları, tüm metin/zemin
+   çiftleri WCAG AA (4,5:1), odak çerçevesi de 3:1 eşiğini geçsin diye
+   biraz koyulaştırılmıştır. */
 :root {
   --zemin: #f3f7f9;
   --kart: #ffffff;
   --metin: #102a38;
-  --soluk: #617886;
+  --soluk: #5a6f7c;
   --cizgi: #cfdde3;
   --vurgu: #0f766e;
-  --vurgu-uzerinde: #0e938f;
+  --vurgu-uzerinde: #115e59;
   --vurgu-metin: #ffffff;
   --tehlike: #d92d20;
   --tehlike-uzerinde: #b42318;
@@ -15,6 +18,7 @@
   --uyari-zemin: #fff4d6;
   --tamam: #067647;
   --tamam-zemin: #ecfdf3;
+  --odak: #b54708;
 }
 
 * {
@@ -103,7 +107,7 @@ button:hover:not(:disabled) {
 button:focus-visible,
 input:focus-visible,
 a:focus-visible {
-  outline: 3px solid #f0a400;
+  outline: 3px solid var(--odak);
   outline-offset: 2px;
 }
 
@@ -119,6 +123,7 @@ button.ikincil:hover:not(:disabled) {
 }
 
 button.tehlike {
+  color: #ffffff;
   background: var(--tehlike);
   border-color: var(--tehlike);
 }
@@ -254,12 +259,15 @@ a {
     --vurgu: #14b8b2;
     --vurgu-uzerinde: #20beb8;
     --vurgu-metin: #032c31;
-    --tehlike: #f04438;
-    --tehlike-uzerinde: #d92d20;
+    /* Beyaz yazılı tehlike düğmesi ve bağlantı uyarısı koyu temada da
+       AA kontrastını (4,5:1) korusun diye açık temadaki tonlar kullanılır. */
+    --tehlike: #d92d20;
+    --tehlike-uzerinde: #b42318;
     --uyari: #ffe6a3;
     --uyari-zemin: #5a3500;
     --tamam: #32d583;
     --tamam-zemin: #073d2b;
+    --odak: #f0a400;
   }
 
   button.ikincil {

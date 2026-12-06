@@ -827,6 +827,26 @@ class PackagingDefinitionTests(unittest.TestCase):
                         violations.append(f"{filename}: {node.value}")
         self.assertEqual([], violations)
 
+    def test_ui_strings_avoid_emoji_only_glyphs(self) -> None:
+        # Ubuntu 22.04'teki libXft 2.3.4, renkli emoji yazı tipine düşen bir
+        # karakteri çizerken Tk sürecini X hatasıyla (BadLength) düşürebilir.
+        # BMP dışı karakterler ve metin yazı tiplerinde (DejaVu/Noto Sans)
+        # bulunmayan medya denetim simgeleri (U+23E9–U+23FA: ⏸ ⏹ ⏺ …)
+        # arayüz metninde kullanılmaz.
+        violations: list[str] = []
+        for source in sorted((ROOT / "src" / "okul_zili").rglob("*.py")):
+            tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    bad = [
+                        f"U+{ord(char):04X}"
+                        for char in node.value
+                        if ord(char) > 0xFFFF or 0x23E9 <= ord(char) <= 0x23FA
+                    ]
+                    if bad:
+                        violations.append(f"{source.name}:{node.lineno} {' '.join(bad)}")
+        self.assertEqual([], violations)
+
 
 class PanelPackagingTests(unittest.TestCase):
     """Faz 10.5: panel kapalıyken sunucu kodu yüklenmez; öz-test zincire bağlıdır."""

@@ -1,5 +1,18 @@
 # Sürüm Notları
 
+## Yayımlanmamış — Arayüz iyileştirmesi ve kalıcı durum şeridi
+
+Sürüm numarası henüz yükseltilmedi; bu değişiklikler bir sonraki sürümle yayımlanacak.
+
+- **Kalıcı durum şeridi:** ziller duraklatıldığında, "Bugün zil çalma" açıkken ya da bir yayın veya teneffüs müziği sürerken her sayfanın üstünde bir şerit ve üst çubukta bir rozet görünür; **Zilleri sürdür**, **Sessize almayı kaldır** ve **Durdur** tek tıkla oradan yapılır. Amaç, duraklatmanın ya da sessize almanın unutulup okulun zilsiz kalmasını önlemektir.
+- **Genel durum:** sonraki zil kartı canlı geri sayım gösterir; duraklatılmışken ya da sessizdeyken kart bunu açıkça yazar. Sessize alma gün sonunda bittiği için ertesi günün zili "sessize alındı" diye gösterilmez.
+- **Olay günlüğü:** arama kutusu ve Tümü/Uyarılar/Kritik/Panel süzgeci. "Panel" panel kayıtlarını (panel ayarları zil bilgisayarından değiştirilse de) ve panelden yapılan işlemleri gösterir; zil bilgisayarının kendi penceresinden yapılan zil, durdurma ve duraklatma işlemlerini göstermez.
+- **Görünüm:** yan menü simgeleri, tablolarda zebra satırlar, yeni ve güncellenen öğelerde platforma göre ortak yazı tipi yardımcıları (Windows'ta Segoe UI Variable, Linux'ta Noto Sans/DejaVu Sans Mono); üst çubuğun bir kısmı ve iletişim pencereleri henüz bu yardımcılara geçirilmedi. Sonraki zil ve duraklatılmış durumda tepsi ipucu, sıradaki zil başka bir gündeyse gün ve tarihi de yazar. Yerel panelin renkleri masaüstü paletine yaklaştırıldı; açık ve koyu temada tüm metin/zemin çiftleri WCAG AA kontrastını (4,5:1) geçer.
+- **Güvenlik payı:** arayüz metinlerinde renkli emoji kullanılmaz; Ubuntu 22.04'teki libXft 2.3.4 renkli emoji yazı tipine düşen karakteri çizerken uygulamayı kapatabilir. `test_packaging` bunu denetler.
+- `--arayuz-kontrol` öz-testi şeridin duraklatınca görünüp sürdürünce gizlendiğini ve zebra etiketlerini de denetler (kod 50–52).
+
+> **Saha notu:** yeni görünüm Ubuntu 22.04 ve Pardus masaüstünde henüz gözle denetlenmedi.
+
 ## 0.9.2 — Yerel web paneli, okul ağına açma ve sağlamlaştırma
 
 Bu sürüm 0.9.1'den sonraki dört çalışmayı birlikte taşır: zil bilgisayarından açılan yerel panel (Faz 10), panelin isteğe bağlı olarak okul ağına açılması (Faz 11), üçüncü denetimin düzeltmeleri (Faz 9) ve harici incelemenin düzeltmeleri (H1–H6). Panel varsayılan olarak kapalıdır; 0.9.1'den yükseltmede kapalı kalır. Kurucu güvenlik duvarı kuralı eklemez, kaldırıcı uygulamanın yazdığı kuralı siler.

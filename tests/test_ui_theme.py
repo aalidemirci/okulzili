@@ -176,35 +176,65 @@ class UiThemeTests(unittest.TestCase):
         self.assertIn("Teneffüs", recess.message)
 
     def test_filter_log_records_by_category_and_query(self) -> None:
+        # Kayıtlar günlükte gerçekten yazılan alanlarla kurulur: hizmet
+        # katmanı her eylemi olay="eylem" ile, kaynağı "kaynak" alanıyla yazar.
         records = [
-            ("bilgi", "zil_caldi", "08:30:00  [bilgi]  1. Ders zili çaldı"),
-            ("uyarı", "zaman_sapma", "09:00:00  [uyarı]  Sistem saati sapması"),
-            ("kritik", "ses_hatasi", "09:15:00  [kritik]  Ses dosyası okunamadı"),
-            ("bilgi", "panel_eylem", "09:20:00  [bilgi]  Panelden ziller duraklatıldı"),
-            ("bilgi", "eylem", "09:25:00  [bilgi]  Ziller sürdürüldü"),
+            ("bilgi", "zil_caldi", "", "08:30:00  [bilgi]  1. Ders zili çaldı"),
+            ("uyarı", "zaman_sapma", "", "09:00:00  [uyarı]  Sistem saati sapması"),
+            ("kritik", "ses_hatasi", "", "09:15:00  [kritik]  Ses dosyası okunamadı"),
+            ("bilgi", "eylem", "192.168.1.20", "09:20:00  [bilgi]  Panelden ziller duraklatıldı"),
+            ("bilgi", "eylem", "yerel", "09:25:00  [bilgi]  Ziller sürdürüldü"),
+            ("bilgi", "panel_giris", "127.0.0.1", "09:30:00  [bilgi]  Panel girişi"),
         ]
-        self.assertEqual(5, len(filter_log_records(records)))
+        self.assertEqual(6, len(filter_log_records(records)))
         self.assertEqual(
-            [records[2][2]],
+            [records[2][3]],
             filter_log_records(records, category="kritik"),
         )
         self.assertEqual(
-            [records[1][2], records[2][2]],
+            [records[1][3], records[2][3]],
             filter_log_records(records, category="uyari"),
         )
         self.assertEqual(
-            [records[3][2], records[4][2]],
+            [records[3][3], records[5][3]],
             filter_log_records(records, category="panel"),
         )
         self.assertEqual(
-            [records[3][2]],
+            [records[3][3]],
             filter_log_records(records, category="panel", query="DURAKLAT"),
         )
         self.assertEqual(
-            [records[0][2]],
+            [records[0][3]],
             filter_log_records(records, category="tumu", query="  ders zili "),
         )
 
+    def test_panel_filter_excludes_local_actions(self) -> None:
+        # Bu bilgisayardaki pencere ve tepsiden yapılan eylem (kaynak="yerel")
+        # panel eylemi sayılmaz; kaynağı olmayan eski kayıtlar da sayılmaz.
+        records = [
+            ("bilgi", "eylem", "yerel", "yerel duraklatma"),
+            ("bilgi", "eylem", "", "kaynaksız eylem"),
+            ("bilgi", "eylem", "127.0.0.1", "bu bilgisayarın tarayıcısından panel eylemi"),
+        ]
+        self.assertEqual(
+            ["bu bilgisayarın tarayıcısından panel eylemi"],
+            filter_log_records(records, category="panel"),
+        )
+        from okul_zili.audit_trail import LOCAL_ORIGIN
+        from okul_zili.ui_theme import LOCAL_ACTION_ORIGIN
+
+        self.assertEqual(LOCAL_ORIGIN, LOCAL_ACTION_ORIGIN)
+
+    def test_banner_texts_cover_all_planned_broadcasts(self) -> None:
+        # Duraklatma ve sessize alma yalnız ders zillerini değil planlı anons
+        # ve törenleri de durdurur; metin bunu söylemelidir.
+        for paused, muted in ((True, False), (False, True), (True, True)):
+            with self.subTest(paused=paused, muted=muted):
+                banner = operational_banner(paused=paused, muted=muted)
+                assert banner is not None
+                self.assertIn("anons", banner.message)
+                self.assertIn("tören", banner.message)
+                self.assertNotIn("ders zilleri", banner.message)
 
 if __name__ == "__main__":
     unittest.main()
