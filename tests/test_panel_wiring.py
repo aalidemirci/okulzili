@@ -1038,7 +1038,7 @@ class PanelCodeLabelTests(unittest.TestCase):
         from okul_zili.app import LOG_DETAIL_LABELS
 
         cases = (
-            ("soket", "adres_yok"),
+            ("adres_yok", "adres_yok"),
             ("kapi_kullanimda", "kapi_kullanimda"),
             ("soket", "hata"),
         )
@@ -1053,8 +1053,13 @@ class PanelCodeLabelTests(unittest.TestCase):
                 self.assertNotIn(detail.replace("_", " "), shown.replace(label, "").replace("hatası", ""))
                 pieces = shown.split(" — ")
                 self.assertEqual(len(pieces), len(set(pieces)), text)
-        missing = self.line(olay="panel_baslatilamadi", neden="soket", dinleyici="ag", ayrinti="adres_yok")
+        missing = self.line(olay="panel_baslatilamadi", neden="adres_yok", dinleyici="ag", ayrinti="adres_yok")
         self.assertIn("seçili ağ adresi bu bilgisayarda yok", missing)
+        self.assertNotIn("soket", missing)
+        self.assertTrue(
+            missing.endswith("Yerel panel başlatılamadı: ağ dinleyicisi — seçili ağ adresi bu bilgisayarda yok"),
+            missing,
+        )
         busy = self.line(olay="panel_baslatilamadi", neden="kapi_kullanimda", dinleyici="ag", ayrinti="kapi_kullanimda")
         self.assertTrue(busy.endswith("Yerel panel başlatılamadı: ağ dinleyicisi — kapı kullanımda"), busy)
 
@@ -1085,8 +1090,8 @@ class PanelCodeLabelTests(unittest.TestCase):
         self.assertEqual("Zil çal", self.row(olay="eylem", eylem="zil_cal")["eylem"])
 
     def test_combined_listener_detail_exports_without_raw_codes(self) -> None:
-        missing = self.row(olay="panel_baslatilamadi", ayrinti="adres_yok,neden=soket,dinleyici=ag")
-        self.assertEqual("seçili ağ adresi bu bilgisayarda yok; neden: soket hatası; dinleyici: ağ", missing["ayrinti"])
+        missing = self.row(olay="panel_baslatilamadi", ayrinti="adres_yok,dinleyici=ag")
+        self.assertEqual("seçili ağ adresi bu bilgisayarda yok; dinleyici: ağ", missing["ayrinti"])
         busy = self.row(olay="panel_baslatilamadi", ayrinti="kapi_kullanimda,dinleyici=ag")
         self.assertEqual("kapı kullanımda; dinleyici: ağ", busy["ayrinti"])
         repeat = self.row(olay="panel_istek_reddi", ayrinti="neden=host,durum=421,tekrar=3")

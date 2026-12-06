@@ -1803,6 +1803,8 @@ class PanelServer:
         if previous.code != code or previous.address != address:
             self._net_failure_pending = detail
             # ``neden`` var olan sabit kodlardandır; ayrıntı ayrı alandadır.
+            # Adres yokluğunda ``neden`` de ``adres_yok``tur (soket hatası değildir);
+            # denetim izi ve ekran, ayrıntıyla aynı nedeni ikinci kez yazmaz.
             self._events.write(
                 "panel_baslatilamadi", "kritik", neden=reason, dinleyici=LISTENER_NETWORK, ayrinti=code
             )
@@ -1858,7 +1860,7 @@ class PanelServer:
                             NETWORK_ADDRESS_MISSING,
                             address,
                             self._missing_text(address),
-                            "soket",
+                            NETWORK_ADDRESS_MISSING,
                         )
                 return
             if not force and now < self._net_next_try:
@@ -1867,7 +1869,7 @@ class PanelServer:
                 # Adresin yokluğu kesin: bağlanma denenmez (durum değişmediyse
                 # yeni bildirim de üretilmez), bir sonraki aralıkta yeniden bakılır.
                 self._network_failed(
-                    NETWORK_ADDRESS_MISSING, address, self._missing_text(address), "soket"
+                    NETWORK_ADDRESS_MISSING, address, self._missing_text(address), NETWORK_ADDRESS_MISSING
                 )
                 return
             self._open_network(address)
@@ -1943,7 +1945,7 @@ class PanelServer:
         except OSError as exc:
             if _is_address_missing(exc):
                 self._network_failed(
-                    NETWORK_ADDRESS_MISSING, address, self._missing_text(address), "soket"
+                    NETWORK_ADDRESS_MISSING, address, self._missing_text(address), NETWORK_ADDRESS_MISSING
                 )
             elif _is_port_busy(exc):
                 self._network_failed(

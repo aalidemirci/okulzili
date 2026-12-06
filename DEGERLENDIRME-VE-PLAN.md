@@ -1061,10 +1061,9 @@ düzeltildi. Gömülü `src/pystray/` ve `vendor/` değişmedi.
   "kapı kullanımda — kapi kullanimda"); dışa aktarımda güvenlik duvarı
   eylemi/durumu ve kilit türü ham koddu → hepsi düzeltildi, panel
   modüllerinin her kodunun Türkçe etiketi olduğunu kaynak ağacından
-  denetleyen kapsam testi eklendi. Açık (küçük): adres yokken
-  `remote_panel` `neden="soket"` yazıyor; ekranda "soket hatası — seçili
-  ağ adresi bu bilgisayarda yok" görünür. Ayrı bir kod (`adres_yok`)
-  önerilir.
+  denetleyen kapsam testi eklendi. Adres yokken `remote_panel` artık
+  `neden="soket"` değil `neden="adres_yok"` yazar; ekranda yanıltıcı
+  "soket hatası" görünmez (PR incelemesi sonrası eklendi).
 - [x] **H5a Olay günlüğü dışa aktarımı.** Ham `okul-zili.jsonl` maskesiz
   istemci adresleriyle kopyalanıyordu → dışa aktarılan dosyada adresler
   denetim iziyle aynı kuralla maskelenir. Yetki eklenmedi (nöbetçinin

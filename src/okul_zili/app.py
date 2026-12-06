@@ -351,6 +351,7 @@ LOG_REASON_LABELS = {
     "kapi_kullanimda": "kapı kullanımda",
     "dosya": "panel dosyaları okunamadı",
     "soket": "soket hatası",
+    "adres_yok": "seçili ağ adresi bu bilgisayarda yok",
     "is_parcacigi": "iş parçacığı başlatılamadı",
     "guvenlik_duvari": "güvenlik duvarı kuralı yok ya da uygun değil",
     "bilinmiyor": "bilinmeyen neden",

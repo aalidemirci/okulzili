@@ -1618,7 +1618,8 @@ class AddressLossTests(NetworkMixin, unittest.TestCase):
         self.assertIsNone(server.take_network_failure())
         records = self.log_records("panel_baslatilamadi")
         self.assertEqual(1, len(records))
-        self.assertEqual(("soket", "ag", "adres_yok"), (records[0]["neden"], records[0]["dinleyici"], records[0]["ayrinti"]))
+        # Adres yokluğu soket hatası değildir: neden de "adres_yok" yazılır.
+        self.assertEqual(("adres_yok", "ag", "adres_yok"), (records[0]["neden"], records[0]["dinleyici"], records[0]["ayrinti"]))
         # Adres geri gelince kendiliğinden açılır.
         self.bind_error = None
         self.wait_for(lambda: server.network_state.listening, "ağ dinleyicisi geri gelmedi")
