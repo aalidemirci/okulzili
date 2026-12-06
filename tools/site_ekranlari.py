@@ -178,6 +178,12 @@ def capture_one(name: str, destination: Path) -> None:
             app._show_page(page)
             if name == "ikili-egitim":
                 apply_dual_demo(app)
+            if name == "ders-zilleri":
+                # Varsayılan gün bugündür; hafta sonu üretilirse tablo boş
+                # kalır. Görüntü her gün aynı olsun diye hafta içi seçilir.
+                app.day_var.set("Pazartesi")
+                app._load_day_form()
+                app._refresh_schedule()
             root.after(700, finish_prepare)
             if name == "sinav-plani":
                 rule = next(item for item in app.config.date_rules if item.is_planned_exam)
