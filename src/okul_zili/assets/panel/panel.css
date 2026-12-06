@@ -1,17 +1,20 @@
-/* Okul Zili yerel paneli. Dış kaynak, yazı tipi ya da görsel içermez. */
+/* Okul Zili yerel paneli. Dış kaynak, yazı tipi ya da görsel içermez.
+   Renk paleti masaüstü uygulamasıyla (ui_theme.py) aynıdır. */
 :root {
-  --zemin: #f4f5f7;
+  --zemin: #f3f7f9;
   --kart: #ffffff;
-  --metin: #1b1f24;
-  --soluk: #5a6472;
-  --cizgi: #d5d9e0;
-  --vurgu: #1f5fa8;
+  --metin: #102a38;
+  --soluk: #617886;
+  --cizgi: #cfdde3;
+  --vurgu: #0f766e;
+  --vurgu-uzerinde: #0e938f;
   --vurgu-metin: #ffffff;
-  --tehlike: #b3261e;
-  --uyari: #8a5a00;
-  --uyari-zemin: #fff3d6;
-  --tamam: #1b6e3c;
-  --tamam-zemin: #e3f4ea;
+  --tehlike: #d92d20;
+  --tehlike-uzerinde: #b42318;
+  --uyari: #7a4600;
+  --uyari-zemin: #fff4d6;
+  --tamam: #067647;
+  --tamam-zemin: #ecfdf3;
 }
 
 * {
@@ -20,27 +23,31 @@
 
 body {
   margin: 0;
-  padding: 16px;
+  padding: 18px 16px 28px;
   background: var(--zemin);
   color: var(--metin);
   font-family: system-ui, "Segoe UI", "Noto Sans", "DejaVu Sans", Arial, sans-serif;
-  font-size: 17px;
-  line-height: 1.45;
+  font-size: 16px;
+  line-height: 1.48;
 }
 
 main {
-  max-width: 760px;
+  max-width: 780px;
   margin: 0 auto;
 }
 
 h1 {
   margin: 0;
   font-size: 1.5rem;
+  letter-spacing: -0.01em;
 }
 
 h2 {
-  margin: 0 0 10px;
-  font-size: 1.1rem;
+  margin: 0 0 12px;
+  font-size: 1.05rem;
+  color: var(--soluk);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .ust {
@@ -49,19 +56,20 @@ h2 {
   gap: 12px;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .kart {
   background: var(--kart);
   border: 1px solid var(--cizgi);
-  border-radius: 10px;
-  padding: 14px 16px;
+  border-radius: 14px;
+  padding: 16px 18px;
   margin-bottom: 14px;
+  box-shadow: 0 1px 2px rgba(16, 42, 56, 0.05);
 }
 
 .kart p {
-  margin: 4px 0;
+  margin: 6px 0;
 }
 
 .dugmeler {
@@ -75,15 +83,21 @@ form {
 }
 
 button {
-  min-height: 48px;
+  min-height: 46px;
   padding: 10px 18px;
   border: 1px solid var(--vurgu);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--vurgu);
   color: var(--vurgu-metin);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+}
+
+button:hover:not(:disabled) {
+  background: var(--vurgu-uzerinde);
+  border-color: var(--vurgu-uzerinde);
 }
 
 button:focus-visible,
@@ -96,6 +110,12 @@ a:focus-visible {
 button.ikincil {
   background: var(--kart);
   color: var(--vurgu);
+  border-color: var(--cizgi);
+}
+
+button.ikincil:hover:not(:disabled) {
+  background: var(--zemin);
+  border-color: var(--vurgu);
 }
 
 button.tehlike {
@@ -103,8 +123,13 @@ button.tehlike {
   border-color: var(--tehlike);
 }
 
+button.tehlike:hover:not(:disabled) {
+  background: var(--tehlike-uzerinde);
+  border-color: var(--tehlike-uzerinde);
+}
+
 button:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
 }
 
@@ -115,9 +140,11 @@ button:disabled {
 input[type="password"] {
   width: 100%;
   min-height: 48px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   border: 1px solid var(--cizgi);
-  border-radius: 8px;
+  border-radius: 10px;
+  background: var(--kart);
+  color: var(--metin);
   font: inherit;
 }
 
@@ -134,15 +161,15 @@ label {
 
 .giris button {
   width: 100%;
-  margin-top: 12px;
+  margin-top: 14px;
 }
 
 .rozet {
   display: inline-block;
   margin: 4px 6px 0 0;
-  padding: 3px 10px;
+  padding: 4px 12px;
   border-radius: 999px;
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   font-weight: 600;
 }
 
@@ -157,7 +184,7 @@ label {
 }
 
 .ileti {
-  border-radius: 8px;
+  border-radius: 10px;
   padding: 10px 14px;
   margin-bottom: 14px;
   font-weight: 600;
@@ -176,10 +203,10 @@ label {
 .uyari-buyuk {
   background: var(--tehlike);
   color: #ffffff;
-  border-radius: 8px;
+  border-radius: 12px;
   padding: 16px;
   margin-bottom: 14px;
-  font-size: 1.25rem;
+  font-size: 1.15rem;
   font-weight: 700;
   text-align: center;
 }
@@ -193,26 +220,49 @@ ul {
   padding-left: 20px;
 }
 
+li {
+  margin: 4px 0;
+}
+
 .soluk {
   color: var(--soluk);
-  font-size: 0.92rem;
+  font-size: 0.9rem;
 }
 
 a {
   color: var(--vurgu);
 }
 
+@media (max-width: 560px) {
+  body {
+    padding: 12px 10px 24px;
+  }
+
+  .dugmeler form,
+  .dugmeler button {
+    width: 100%;
+  }
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
-    --zemin: #15181c;
-    --kart: #1f2329;
-    --metin: #e8eaed;
-    --soluk: #a4adba;
-    --cizgi: #3a414b;
-    --vurgu: #2f7bd0;
-    --uyari: #ffd27a;
-    --uyari-zemin: #4a3600;
-    --tamam: #8fe0ad;
-    --tamam-zemin: #173a25;
+    --zemin: #061721;
+    --kart: #0a202c;
+    --metin: #ecf7fa;
+    --soluk: #8eabba;
+    --cizgi: #284756;
+    --vurgu: #14b8b2;
+    --vurgu-uzerinde: #20beb8;
+    --vurgu-metin: #032c31;
+    --tehlike: #f04438;
+    --tehlike-uzerinde: #d92d20;
+    --uyari: #ffe6a3;
+    --uyari-zemin: #5a3500;
+    --tamam: #32d583;
+    --tamam-zemin: #073d2b;
+  }
+
+  button.ikincil {
+    color: var(--metin);
   }
 }
