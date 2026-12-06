@@ -1,8 +1,8 @@
 # Sürüm Notları
 
-## Yayımlanmamış — Arayüz iyileştirmesi ve kalıcı durum şeridi
+## 0.9.3 — Kalıcı durum şeridi ve arayüz iyileştirmesi
 
-Sürüm numarası henüz yükseltilmedi; bu değişiklikler bir sonraki sürümle yayımlanacak.
+Bu sürüm yalnız masaüstü arayüzünü ve yerel panelin görünümünü değiştirir; zil zamanlaması, ayar dosyaları ve panelin güvenlik kuralları 0.9.2 ile aynıdır. 0.9.2'den yükseltmede ayarlar, programlar ve günlükler korunur.
 
 - **Kalıcı durum şeridi:** ziller duraklatıldığında, "Bugün zil çalma" açıkken ya da bir yayın veya teneffüs müziği sürerken her sayfanın üstünde bir şerit ve üst çubukta bir rozet görünür; **Zilleri sürdür**, **Sessize almayı kaldır** ve **Durdur** tek tıkla oradan yapılır. Amaç, duraklatmanın ya da sessize almanın unutulup okulun zilsiz kalmasını önlemektir.
 - **Genel durum:** sonraki zil kartı canlı geri sayım gösterir; duraklatılmışken ya da sessizdeyken kart bunu açıkça yazar. Sessize alma gün sonunda bittiği için ertesi günün zili "sessize alındı" diye gösterilmez.
