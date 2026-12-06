@@ -21,7 +21,7 @@
 - Kırmızı uyarı açılırsa metni not alın; ses dosyası bozuksa sistem yedek bip çalmış olabilir.
 - Genel durum panelindeki **Uyarılar ve öneriler** kutusu "UYARI" satırı gösteriyorsa bir zil kaçırılmış, bekletilmiş, sessize alınmış ya da duraklatma sırasında atlanmış demektir; satırdaki saat ve zil adını günlük ders çizelgesiyle karşılaştırın. Durumu gördükten sonra **Uyarıları onayla** ile kutuyu temizleyin.
 - Zilleri duraklattığınız sürede vadesi gelen ziller çalmaz ve sürdürünce topluca çalmaz; her biri "duraklatıldığı için çalınmadı" notuyla panelde ve günlükte görünür.
-- Uzun bir yayın (AFAD ikazı, 10 Kasım akışı, elle başlatılan tören) sürerken saati gelen zil yayın bitince çalar; kaçırılmış sayılmaz.
+- Uzun bir yayın sürerken saati gelen zil hemen kaçırılmış sayılmaz, yayının bitmesi beklenir. Programdaki uzun kayıtlardan (İstiklâl Marşı, 10 Kasım akışı) sonra bekleyen ziller sırayla çalar. Elle başlatılan yayın ya da anons (AFAD ikazı, elle başlatılan tören) bitince bekleyen ziller topluca çalmaz: yalnız en son zil çalar, bekleyenler arasında tören varsa tören. On dakikadan uzun bekleyen zil geç çalınmaz, "yayın sürdüğü için çalınmadı" uyarısıyla kaydedilir.
 - Bilgisayarın başından ayrılırken üst çubuktaki **Kilitle** düğmesine basın: ziller çalmaya devam eder, yönetim işlevleri yeniden PIN ister. Kilitliyken aynı yerde **Giriş** düğmesi görünür; geri dönünce onunla açın.
 
 ## Tatil veya telafi günü ekleme
