@@ -2,6 +2,18 @@
 set -eu
 
 FAILED=0
+# Öz-testler 20 saniyeyle sınırlanır; asılı kalan öz-test başarılı sayılmaz (7.10).
+run_self_test() {
+    status=0
+    timeout 20 /usr/bin/okul-zili "$1" || status=$?
+    if [ "$status" -eq 124 ]; then
+        echo "BAŞARISIZ: $1 kontrolü 20 saniyede tamamlanmadı (zaman aşımı)."
+        FAILED=1
+    elif [ "$status" -ne 0 ]; then
+        echo "BAŞARISIZ: $1 kontrolü geçmedi (çıkış kodu: $status)."
+        FAILED=1
+    fi
+}
 check_file() {
     if [ ! -e "$1" ]; then
         echo "BAŞARISIZ: Eksik dosya: $1"
@@ -34,19 +46,13 @@ if ! command -v pw-play >/dev/null 2>&1 && ! command -v paplay >/dev/null 2>&1 &
     FAILED=1
 fi
 
-for argument in --paket-kontrol --ses-cihazi-kontrol; do
-    if ! /usr/bin/okul-zili "$argument"; then
-        echo "BAŞARISIZ: $argument kontrolü geçmedi."
-        FAILED=1
-    fi
+for argument in --paket-kontrol --ses-cihazi-kontrol --panel-kontrol; do
+    run_self_test "$argument"
 done
 
 if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     for argument in --tepsi-kontrol --ilk-kurulum-kontrol --istisna-kontrol --sinav-kontrol --arayuz-kontrol --gozetimsiz-kontrol; do
-        if ! /usr/bin/okul-zili "$argument"; then
-            echo "BAŞARISIZ: $argument kontrolü geçmedi."
-            FAILED=1
-        fi
+        run_self_test "$argument"
     done
 else
     echo "BAŞARISIZ: Grafik oturumu yok; tepsi ve arayüz kabulü yapılamadı."
@@ -56,4 +62,4 @@ fi
 if [ "$FAILED" -ne 0 ]; then
     exit 1
 fi
-echo "BAŞARILI: Linux paket, hizmet, arayüz ve ses cihazı kontrolleri geçti."
+echo "BAŞARILI: Linux paket, hizmet, arayüz, yerel panel ve ses cihazı kontrolleri geçti."

@@ -58,6 +58,38 @@ def _is_protected_path(relative: str) -> bool:
     return _is_panel_settings_path(relative) or _is_audit_trail_path(relative)
 
 
+# Yedekle taşınabilen tek dosya türü: veri dizinindeki ``sesler/<ad>.wav``.
+# Uygulamanın kendisi sesleri yalnız bu biçimde yazar (paket sesleri, içe
+# aktarılan ve MEB'den indirilen sesler; bkz. defaults.DEFAULT_SOUNDS ve
+# app.py ses içe aktarma). Beyaz liste, kara listenin aksine gelecekte
+# eklenecek durum dosyalarını (PIN özetleri, giriş sayaçları…) da kendiliğinden
+# dışarıda bırakır (5b).
+SOUND_DIR_NAME = "sesler"
+SOUND_SUFFIX = ".wav"
+NON_SOUND_MESSAGE = "Yedekte ses dışı dosya bulundu; yedek geri yüklenmedi."
+
+
+def _is_restorable_sound_path(relative: str) -> bool:
+    """Veri dizinine göre yol yapısal olarak geçerli bir ses dosyası mı.
+
+    Yalnız tek düzeyli ``sesler/<ad>.wav`` kabul edilir (uzantı harf
+    duyarsız, ``sesler`` dizini birebir); panel ayarı ve denetim izi
+    korumaları da ayrıca geçilmelidir.
+    """
+    normalized = relative.replace("\\", "/")
+    if ":" in normalized:
+        return False
+    path = PurePosixPath(normalized)
+    if path.is_absolute() or len(path.parts) != 2:
+        return False
+    folder, name = path.parts
+    if folder != SOUND_DIR_NAME:
+        return False
+    if not name.casefold().endswith(SOUND_SUFFIX) or not name[: -len(SOUND_SUFFIX)].strip(" ."):
+        return False
+    return not _is_protected_path(normalized)
+
+
 def _is_same_file(first: Path, second: Path) -> bool:
     try:
         return first.exists() and second.exists() and first.samefile(second)
@@ -91,10 +123,14 @@ def export_bundle(config: SchoolConfig, data_dir: Path, destination: Path) -> No
     }
     for relative in sorted(set(config.sounds.values())):
         path = data_dir / relative
-        if _is_protected_path(relative) or _resolves_to_protected_file(path, data_dir):
-            # Ses listesi (elle düzenlenmiş ayar) panel dosyasını ya da
-            # denetim izini gösterse bile parola özeti ve denetim kayıtları
-            # yedeğe girmez.
+        if (
+            not _is_restorable_sound_path(relative)
+            or _resolves_to_protected_file(path, data_dir)
+        ):
+            # Ses listesi (elle düzenlenmiş ayar) panel dosyasını, denetim
+            # izini ya da profiller.json gibi bir durum dosyasını gösterse
+            # bile parola/PIN özetleri ve denetim kayıtları yedeğe girmez;
+            # geri yüklemenin kabul etmeyeceği yol yedeğe de konmaz (5b).
             continue
         if path.is_file():
             archive_name = PurePosixPath("dosyalar") / PurePosixPath(
@@ -159,6 +195,16 @@ def import_bundle(
                         "Yedekte denetim izi dosyası bulundu; bu dosya yedekle taşınmaz. "
                         "Yedek geri yüklenmedi."
                     )
+                if path.parts and path.parts[0] == "dosyalar":
+                    # Başka araçla sıkıştırılmış yedekteki boş dizin girdileri
+                    # yazılmaz; yalnız ses dizininin kendisine izin verilir.
+                    if name.endswith("/") and path.parts in (
+                        ("dosyalar",),
+                        ("dosyalar", SOUND_DIR_NAME),
+                    ):
+                        continue
+                    if not _is_restorable_sound_path("/".join(path.parts[1:])):
+                        raise BackupError(NON_SOUND_MESSAGE)
             manifest = json.loads(archive.read("manifest.json"))
             if int(manifest.get("format", 0)) != 1:
                 raise BackupError("Desteklenmeyen yedek biçimi.")
@@ -198,6 +244,10 @@ def import_bundle(
                 or archive_path.parts[0] != "dosyalar"
             ):
                 continue
+            # İkinci kez denetlenir: bildirimde adı geçen her dosya, veri
+            # dizinine dokunulmadan önce ses beyaz listesinden geçmelidir.
+            if not _is_restorable_sound_path("/".join(archive_path.parts[1:])):
+                raise BackupError(NON_SOUND_MESSAGE)
             destination = staging.joinpath(*archive_path.parts[1:])
             # Ad denetimlerine ek savunma katmanı: hedef, geçici dizinin
             # dışına hiçbir koşulda çözülmemelidir.

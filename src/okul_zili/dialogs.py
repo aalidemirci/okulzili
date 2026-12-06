@@ -34,6 +34,7 @@ from .domain import (
     ExceptionKind,
     SchoolConfig,
     SessionSchedule,
+    exam_window_conflicts,
     shift_time,
     sort_specs,
 )
@@ -1292,12 +1293,16 @@ class ExamDialog(SafeModalToplevel):
         rule: DateRule | None,
         weekly_lookup: Callable[[int], tuple[EventSpec, ...]],
         on_save: Callable[[DateRule], None],
+        other_rules: tuple[DateRule, ...] = (),
     ) -> None:
         super().__init__(parent)
         self.title("Sınavı düzenle" if rule else "Sınav planla")
         apply_window_icon(self)
         self.on_save = on_save
         self.weekly_lookup = weekly_lookup
+        # Kaydetmede pencere çakışması denetlenecek diğer kurallar; düzenlenen
+        # kuralın kendisi çağıran tarafından (liste konumuyla) dışarıda bırakılır.
+        self.other_rules = tuple(other_rules)
         plan = rule.exam_plan if rule and rule.exam_plan else ExamPlan((ExamSlot(time(9, 0), 40),))
         today = date.today()
         self.name_var = tk.StringVar(value=rule.name if rule else "Sınav haftası")
@@ -1511,6 +1516,10 @@ class ExamDialog(SafeModalToplevel):
             rule = DateRule(name, ExceptionKind.EXAM, start, end, exam_events(plan), exam_plan=plan)
         except ValueError as exc:
             messagebox.showerror("Geçersiz sınav bilgisi", str(exc), parent=self)
+            return
+        conflicts = exam_window_conflicts(self.other_rules, rule)
+        if conflicts:
+            messagebox.showerror("Sınav saatleri çakışıyor", "\n\n".join(conflicts), parent=self)
             return
         self.on_save(rule)
         self.destroy()

@@ -655,7 +655,8 @@ class HandlerTests(TrailTestCase):
         self.assertEqual("etkin=evet,kapi=8765", main[0]["ayrinti"])
         self.assertEqual({"zaman", "olay"}, set(main[1]))
         self.assertEqual("neden=kapikullanimdaolay:eylem", main[2]["ayrinti"])
-        self.assertEqual("kapsam=liste", main[3]["ayrinti"])
+        # Açık ayrıntı ilk parçadır; ek alanlar (neden) atılmaz, ardından eklenir.
+        self.assertEqual("kapsam=liste,neden=yok-sayilir", main[3]["ayrinti"])
         self.assertEqual((4, 2), (len(main), len(ret)))
         self.assertEqual(6, len(self.trail.read_recent()))
         text = "".join(path.read_text(encoding="utf-8") for path in self.trail.files())
@@ -682,7 +683,7 @@ class HandlerTests(TrailTestCase):
         self.assertEqual("kapi=8765,dinleyici=ag", main[3]["ayrinti"])
         # Ret kaydı "kim/nereden" sorusunu yanıtlar: kaynak adres satırdadır.
         refusal = self.raw_items(self.trail.ret_path)[0]
-        self.assertEqual(("192.168.1.99", "liste_disi"), (refusal["kaynak"], refusal["ayrinti"]))
+        self.assertEqual(("192.168.1.99", "liste_disi,neden=adres"), (refusal["kaynak"], refusal["ayrinti"]))
         # Dışa aktarımda ağ adresi maskelenir.
         target = self.data_dir / "onay.csv"
         self.trail.export(target)
@@ -753,6 +754,76 @@ class ModuleRuleTests(unittest.TestCase):
             if isinstance(node, ast.Call)
         }
         self.assertNotIn("log_event", called)
+
+
+class DetailPreservationTests(TrailTestCase):
+    """Bulgu 4a/4b: tekrar özeti ve olay günlüğü katlaması ayrıntı kodunu kaybetmez."""
+
+    def test_repeat_summary_keeps_the_original_detail(self) -> None:
+        now = [1000.0]
+        trail = AuditTrail(self.data_dir, clock=lambda: STAMP, repeat_limit=2, monotonic=lambda: now[0])
+        fields = dict(aktor="panel", kaynak="192.168.1.66", eylem="zil_cal", sonuc="reddedildi")
+        for _ in range(5):
+            trail.record("eylem", ayrinti="neden=sinir,durum=503", **fields)
+        # Farklı ayrıntılı sel ayrı sayılır; özetleri de ayırt edilebilir kalmalı.
+        for _ in range(4):
+            trail.record("eylem", ayrinti="neden=host,durum=421", **fields)
+        now[0] += audit_trail.REPEAT_WINDOW_SECONDS + 1
+        self.assertEqual(2, trail.flush_repeats())
+        summaries = [item["ayrinti"] for item in self.raw_items() if "tekrar=" in str(item.get("ayrinti", ""))]
+        self.assertEqual(["neden=sinir,durum=503,tekrar=3", "neden=host,durum=421,tekrar=2"], summaries)
+
+    def test_repeat_summary_without_detail_is_just_the_counter(self) -> None:
+        trail = AuditTrail(self.data_dir, clock=lambda: STAMP, repeat_limit=1)
+        for _ in range(3):
+            trail.record("eylem", aktor="panel", eylem="ertele", sonuc="olay_yok")
+        trail.flush_repeats()
+        self.assertEqual("tekrar=2", self.raw_items()[-1]["ayrinti"])
+
+    def test_long_detail_is_cut_on_a_whole_piece_and_counter_stays_last(self) -> None:
+        trail = AuditTrail(self.data_dir, clock=lambda: STAMP, repeat_limit=1)
+        pieces = [f"k{index}=deger{index:02d}" for index in range(12)]
+        detail = ",".join(pieces)[: audit_trail.FIELD_LIMITS["ayrinti"]]
+        for _ in range(4):
+            trail.record("eylem", aktor="panel", eylem="ertele", ayrinti=detail)
+        trail.flush_repeats()
+        summary = self.raw_items()[-1]["ayrinti"]
+        assert isinstance(summary, str)
+        self.assertLessEqual(len(summary), audit_trail.FIELD_LIMITS["ayrinti"])
+        self.assertTrue(summary.endswith(",tekrar=3"), summary)
+        kept = summary.split(",")[:-1]
+        self.assertTrue(kept)
+        # Yarım kalmış "anahtar=değ" parçası yazılmaz: kalan her parça özgün parçalardan biridir.
+        for piece in kept:
+            self.assertIn(piece, pieces)
+
+    def test_log_payload_keeps_explicit_detail_and_extra_fields(self) -> None:
+        cases = (
+            (
+                {"olay": "panel_baslatilamadi", "neden": "soket", "dinleyici": "ag", "ayrinti": "adres_yok"},
+                "adres_yok,neden=soket,dinleyici=ag",
+            ),
+            # ``neden`` açık kodla aynıysa ikinci kez yazılmaz.
+            (
+                {"olay": "panel_baslatilamadi", "neden": "kapi_kullanimda", "dinleyici": "ag", "ayrinti": "kapi_kullanimda"},
+                "kapi_kullanimda,dinleyici=ag",
+            ),
+            (
+                {"olay": "panel_baglanti_reddi", "neden": "adres", "ayrinti": "liste_disi", "kaynak": "192.168.1.99"},
+                "liste_disi,neden=adres",
+            ),
+            ({"olay": "panel_ayari", "etkin": True, "kapi": 8765}, "etkin=evet,kapi=8765"),
+            ({"olay": "panel_baglanti_reddi", "ayrinti": "ag_disi"}, "ag_disi"),
+        )
+        for payload, expected in cases:
+            with self.subTest(payload=payload):
+                self.assertEqual(expected, audit_trail._detail_code(payload))
+
+    def test_detail_code_respects_the_field_limit_and_keeps_explicit_first(self) -> None:
+        payload = {"olay": "panel_ayari", "ayrinti": "adres_yok", "neden": "x" * 60, "kapsam": "y" * 60, "adres": "z" * 60}
+        code = audit_trail._detail_code(payload)
+        self.assertLessEqual(len(code), audit_trail.FIELD_LIMITS["ayrinti"])
+        self.assertTrue(code.startswith("adres_yok,neden="), code)
 
 
 if __name__ == "__main__":

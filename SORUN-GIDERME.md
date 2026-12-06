@@ -125,7 +125,7 @@ Beşinci hatalı denemeden sonra panel her hatada daha uzun bekletir (en çok 5 
 ## Pencere kayboldu
 
 1. Windows'ta görev çubuğundaki gizli simgeler okunu açın ve Okul Zili simgesine çift tıklayın.
-2. Linux'ta çarpı düğmesi pencereyi görev çubuğuna küçültür; görev çubuğundan geri açın. Tepsi simgesi masaüstü ortamında görünmüyorsa uygulama yine çalışıyordur.
+2. Linux'ta çarpı düğmesi "Pencere küçültülsün mü?" diye sorar; **Evet** dediyseniz pencere görev çubuğundadır, oradan geri açın. Tepsi simgesi masaüstü ortamında görünmüyorsa uygulama yine çalışıyordur; tamamen kapatmak için aynı soruya **Hayır** deyin.
 3. Her iki sistemde de uygulamayı Başlat/uygulama menüsünden ikinci kez başlatmak yeni kopya açmaz, çalışan pencereyi öne getirir.
 
 ## Kurulumdan sonra otomatik başlamadı (Windows)
@@ -142,5 +142,5 @@ Beşinci hatalı denemeden sonra panel her hatada daha uzun bekletir (en çok 5 
 1. Tatilin başlangıç ve bitiş tarihlerinin doğru olduğunu kontrol edin; iki sınır gün de kapsanır.
 2. Aynı gün için daha yüksek öncelikli “tarihe özel program”, sınav ya da telafi kuralı bulunup bulunmadığını inceleyin. Tören kuralı tatili kaldırmaz; tatil günündeki tören yalnız kendi olaylarını çalar.
 3. Bilgisayar tarihinin doğru olduğundan emin olun.
-4. Olay günlüğü ve `ayarlar.json` dosyasının kopyasını teknik sorumluya iletin. Kişisel veri eklemeyin.
+4. Olay günlüğü (**Olay günlüğü → Dışa aktar**; dışa aktarılan dosyada ağ adreslerinin son bölümü gizlenir, ör. `192.168.1.x`) ve `ayarlar.json` dosyasının kopyasını teknik sorumluya iletin. Kişisel veri eklemeyin.
 5. Sorun çözülene kadar **Zilleri duraklat** eylemini kullanın.

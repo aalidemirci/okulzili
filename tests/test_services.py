@@ -988,5 +988,90 @@ class StatusTests(ServiceTestCase):
         self.assertFalse(self.playback.busy)
 
 
+class TwoExamDayGateTests(ServiceTestCase):
+    """Aynı güne düşen, pencereleri çakışmayan iki planlı sınav (bulgu 3).
+
+    İkinci sınavın ``keep_lesson_bells`` kapalı olsa bile birincinin anonsları
+    korunur; yayın kapısı (``_ring_gate``) iki pencereyi ayrı ayrı kapatır,
+    aradaki boşlukta panelden zil çalınabilir.
+    """
+
+    # Kapı doğrulayıcıları BroadcastGateTests'ten ödünç alınır; alt sınıf
+    # yapılmaz ki o sınıfın testleri ikinci kez koşmasın.
+    assert_gated = BroadcastGateTests.assert_gated
+    assert_open = BroadcastGateTests.assert_open
+
+    def _plan_two_exams(self, order: str) -> None:
+        from okul_zili.domain import ExamPlan, ExamSlot
+        from okul_zili.exams import exam_events
+
+        day = MONDAY_MORNING.date()
+        first_plan = ExamPlan((ExamSlot(time(10, 0), 40),))
+        second_plan = ExamPlan((ExamSlot(time(11, 0), 40),), keep_lesson_bells=False)
+        first = DateRule("Birinci sınav", ExceptionKind.EXAM, day, day, exam_events(first_plan), exam_plan=first_plan)
+        second = DateRule("İkinci sınav", ExceptionKind.EXAM, day, day, exam_events(second_plan), exam_plan=second_plan)
+        rules = [first, second] if order == "ileri" else [second, first]
+        self.config = replace(self.config, date_rules=rules)
+        self.scheduler.update_config(self.config, CalendarEngine(self.config))
+
+    def test_gate_closes_each_window_and_opens_between_them(self) -> None:
+        day = MONDAY_MORNING.date()
+        table = (
+            (time(9, 54, 59), None),
+            (time(9, 55), "kapi_sinav"),
+            (time(10, 20), "kapi_sinav"),
+            (time(10, 40), "kapi_sinav"),
+            (time(10, 40, 1), None),
+            (time(10, 54, 59), None),
+            (time(10, 55), "kapi_sinav"),
+            (time(11, 20), "kapi_sinav"),
+            (time(11, 40), "kapi_sinav"),
+            (time(11, 40, 1), None),
+        )
+        for order in ("ileri", "geri"):
+            self._plan_two_exams(order)
+            sounds = [event.sound_id for event in self.scheduler.events_for(day)]
+            self.assertEqual(2, sounds.count("sinav_basladi"), order)
+            self.assertEqual(2, sounds.count("sinav_bitti"), order)
+            for moment, code in table:
+                with self.subTest(sira=order, saat=moment.isoformat()):
+                    self.clock.set(datetime.combine(day, moment))
+                    if code is None:
+                        self.assert_open()
+                    else:
+                        self.assert_gated(code)
+
+    def test_overlapping_exams_keep_the_gate_closed_until_the_last_end(self) -> None:
+        # Çakışan pencereler kaydetmede engellenir (exam_window_conflicts), ama
+        # eski bir ayar dosyası ya da yedekten gelen çakışan çift kapıyı
+        # ikinci sınav sürerken açmamalıdır: eşleştirme kural (kaynak) başınadır.
+        from okul_zili.domain import ExamPlan, ExamSlot
+        from okul_zili.exams import exam_events
+
+        day = MONDAY_MORNING.date()
+        first_plan = ExamPlan((ExamSlot(time(10, 0), 40),), lead_minutes=10)
+        second_plan = ExamPlan((ExamSlot(time(10, 20), 60),), lead_minutes=10)
+        first = DateRule("Birinci sınav", ExceptionKind.EXAM, day, day, exam_events(first_plan), exam_plan=first_plan)
+        second = DateRule("İkinci sınav", ExceptionKind.EXAM, day, day, exam_events(second_plan), exam_plan=second_plan)
+        table = (
+            (time(9, 49, 59), None),
+            (time(9, 50), "kapi_sinav"),
+            (time(10, 40, 1), "kapi_sinav"),
+            (time(11, 0), "kapi_sinav"),
+            (time(11, 20), "kapi_sinav"),
+            (time(11, 20, 1), None),
+        )
+        for rules in ([first, second], [second, first]):
+            self.config = replace(self.config, date_rules=rules)
+            self.scheduler.update_config(self.config, CalendarEngine(self.config))
+            for moment, code in table:
+                with self.subTest(ilk=rules[0].name, saat=moment.isoformat()):
+                    self.clock.set(datetime.combine(day, moment))
+                    if code is None:
+                        self.assert_open()
+                    else:
+                        self.assert_gated(code)
+
+
 if __name__ == "__main__":
     unittest.main()

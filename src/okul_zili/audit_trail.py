@@ -263,11 +263,19 @@ def format_time(value: object) -> str:
 
 
 def _detail_code(payload: Mapping[str, Any]) -> str:
-    """Olay günlüğü kaydının ek alanlarından kısa bir ayrıntı kodu üretir."""
+    """Olay günlüğü kaydının ek alanlarından kısa bir ayrıntı kodu üretir.
+
+    Açık ``ayrinti`` verilmişse İLK parça odur (sınırda kırpılsa da korunur);
+    ardından ``DETAIL_KEYS`` parçaları gelir: ``adres_yok,neden=soket,dinleyici=ag``.
+    ``neden`` açık kodla aynıysa ikinci kez yazılmaz.
+    """
     explicit = payload.get("ayrinti")
-    if isinstance(explicit, (str, int)) and not isinstance(explicit, bool):
-        return _DETAIL_PATTERN.sub("", str(explicit))[: FIELD_LIMITS["ayrinti"]]
     parts: list[str] = []
+    code = ""
+    if isinstance(explicit, (str, int)) and not isinstance(explicit, bool):
+        code = _DETAIL_PATTERN.sub("", str(explicit))
+        if code:
+            parts.append(code)
     for key in DETAIL_KEYS:
         if key not in payload or _is_secret_key(key):
             continue
@@ -279,6 +287,8 @@ def _detail_code(payload: Mapping[str, Any]) -> str:
         elif isinstance(value, str):
             token = _CODE_PATTERN.sub("", value)[:40]
         else:
+            continue
+        if key == "neden" and token == code:
             continue
         if token:
             parts.append(f"{key}={token}")
@@ -518,7 +528,15 @@ class AuditTrail:
         summary["zaman"] = clean_value(
             self._clock().isoformat(timespec="seconds"), FIELD_LIMITS["zaman"]
         )
-        summary["ayrinti"] = f"{REPEAT_DETAIL_KEY}={suppressed}"
+        # Özgün ayrıntı korunur, sayaç sona eklenir: farklı nedenli sellerin
+        # özetleri ayırt edilebilir kalır. Sınırda yarım kalan son parça atılır.
+        suffix = f"{REPEAT_DETAIL_KEY}={suppressed}"
+        base = str(summary.get("ayrinti", ""))
+        room = FIELD_LIMITS["ayrinti"] - len(suffix) - 1
+        cut = base[: max(room, 0)]
+        if len(base) > len(cut):
+            cut = cut.rsplit(",", 1)[0] if "," in cut else ""
+        summary["ayrinti"] = f"{cut},{suffix}" if cut else suffix
         return summary
 
     def _repeat_gate_locked(

@@ -383,12 +383,15 @@ class ControllerFirewallTests(ControllerTestCase):
         controller = self.network_controller(backend)
         # Kaldırma yolu arayüzden çağrılır ve alt süreç açmaz: taze önbelleğe bakar.
         controller.firewall_view(refresh=True)
-        queries = backend.count("query_rule")
+        # FakeFirewall sorguyu ("query",) adıyla kaydeder; sayaç gerçekten dolu olmalı
+        # ki "alt süreç açılmadı" denetimi bir şey ölçsün.
+        queries = backend.count("query")
+        self.assertGreater(queries, 0)
         result = controller.firewall_remove()
         self.assertTrue(result.ok)
         self.assertEqual(firewall.MESSAGE_ALREADY_ABSENT, result.message)
         self.assertEqual(0, backend.count("run_elevated"))
-        self.assertEqual(queries, backend.count("query_rule"))
+        self.assertEqual(queries, backend.count("query"))
         backend.status = present()
         controller.firewall_view(refresh=True)
         self.assertTrue(controller.firewall_remove().ok)
@@ -399,6 +402,109 @@ class ControllerFirewallTests(ControllerTestCase):
             [("kaldir", "istendi"), ("kaldir", "yok")],
             [(r["eylem"], r["durum"]) for r in self.records("panel_guvenlik_duvari")],
         )
+
+    def outcomes(self) -> list[tuple[str, int, str]]:
+        return [(r["eylem"], r["kapi"], r["durum"]) for r in self.records("panel_guvenlik_duvari")]
+
+    def test_install_outcome_waits_for_the_rule_of_the_new_port(self) -> None:
+        backend = FakeFirewall()
+        backend.status = present(8765)
+        controller = self.network_controller(backend)
+        self.assertEqual("uygun", controller.firewall_view().code)
+        controller.set_port(8766)
+        self.assertEqual("kural_farkli", controller.firewall_view(refresh=True).code)
+        self.assertTrue(controller.firewall_install().ok)
+        # Alt süreç henüz bitmedi: eski 8765 kuralı "kural yazıldı · kapı 8766" sayılmaz.
+        controller.firewall_view(refresh=True)
+        self.assertEqual([("kur", 8766, "istendi")], self.outcomes())
+        self.assertIsNotNone(controller._fw_pending)
+        backend.status = present(8766)
+        self.assertEqual("uygun", controller.firewall_view(refresh=True).code)
+        controller.firewall_view(refresh=True)
+        self.assertEqual([("kur", 8766, "istendi"), ("kur", 8766, "var")], self.outcomes())
+        self.assertIsNone(controller._fw_pending)
+
+    def test_install_outcome_ignores_a_defective_rule_on_the_same_port(self) -> None:
+        defects = {
+            "ortak_profil": RuleStatus(RuleState.PRESENT, "kural var", 8765, local_subnet_only=True, public_profile=True, rule_count=1),
+            "devre_disi": RuleStatus(RuleState.PRESENT, "kural var", 8765, True, False, 1, usable=False),
+            "alt_ag_yok": RuleStatus(RuleState.PRESENT, "kural var", 8765, False, False, 1),
+            "cift_kural": RuleStatus(RuleState.PRESENT, "kural var", 8765, True, False, 2),
+        }
+        for name, defective in defects.items():
+            with self.subTest(kural=name):
+                self.setUp()
+                try:
+                    backend = FakeFirewall()
+                    backend.status = defective
+                    controller = self.network_controller(backend)
+                    self.assertNotEqual("uygun", controller.firewall_view().code)
+                    self.assertTrue(controller.firewall_install().ok)
+                    controller.firewall_view(refresh=True)
+                    self.assertEqual([("kur", 8765, "istendi")], self.outcomes())
+                    self.assertIsNotNone(controller._fw_pending)
+                    backend.status = present(8765)
+                    controller.firewall_view(refresh=True)
+                    self.assertEqual([("kur", 8765, "istendi"), ("kur", 8765, "var")], self.outcomes())
+                finally:
+                    self.tearDown()
+
+    def test_rewriting_a_suitable_rule_logs_nothing_until_the_rule_changes(self) -> None:
+        backend = FakeFirewall()
+        backend.status = present(8765)
+        controller = self.network_controller(backend)
+        self.assertEqual("uygun", controller.firewall_view().code)
+        self.assertTrue(controller.firewall_install().ok)
+        # İstekten önce de uygun olan kural, alt süreç bitmeden "yazıldı" sayılmaz.
+        controller.firewall_view(refresh=True)
+        controller.firewall_view(refresh=True)
+        self.assertEqual([("kur", 8765, "istendi")], self.outcomes())
+        self.assertIsNotNone(controller._fw_pending)
+        backend.status = replace(present(8765), detail="Güvenlik duvarı kuralı yeniden yazıldı (kapı 8765).")
+        controller.firewall_view(refresh=True)
+        self.assertEqual([("kur", 8765, "istendi"), ("kur", 8765, "var")], self.outcomes())
+
+    def test_a_query_started_before_the_request_does_not_decide_the_outcome(self) -> None:
+        backend = FakeFirewall()
+        controller = self.network_controller(backend)
+        self.assertEqual("kural_yok", controller.firewall_view(refresh=True).code)
+        original = backend.query_rule
+        state = {"done": False}
+
+        def racing_query() -> RuleStatus:
+            # Sorgu sürerken yönetici "Kuralı kur"a basar; sorgu istekten ÖNCE başladı.
+            status = original()
+            if not state["done"]:
+                state["done"] = True
+                self.assertTrue(controller.firewall_install().ok)
+                return present(8765)
+            return status
+
+        backend.query_rule = racing_query  # type: ignore[method-assign]
+        controller.firewall_view(refresh=True)
+        self.assertEqual([("kur", 8765, "istendi")], self.outcomes())
+        self.assertIsNotNone(controller._fw_pending)
+        backend.status = present(8765)
+        controller.firewall_view(refresh=True)
+        self.assertEqual([("kur", 8765, "istendi"), ("kur", 8765, "var")], self.outcomes())
+
+    def test_an_unanswered_request_expires_silently(self) -> None:
+        from okul_zili import panel_control
+
+        backend = FakeFirewall()
+        controller = self.network_controller(backend)
+        self.assertTrue(controller.firewall_install().ok)
+        pending = controller._fw_pending
+        self.assertIsNotNone(pending)
+        controller._fw_pending = pending._replace(
+            started=pending.started - panel_control.FIREWALL_PENDING_SECONDS - 1
+        )
+        backend.status = present(8765)
+        controller.firewall_view(refresh=True)
+        # Süresi dolan istek sessizce bırakılır: haftalar sonra elle eklenen kural
+        # "kural yazıldı" diye bu isteğe yazılmaz.
+        self.assertEqual([("kur", 8765, "istendi")], self.outcomes())
+        self.assertIsNone(controller._fw_pending)
 
     def test_closing_the_panel_turns_an_existing_rule_into_a_removal_suggestion(self) -> None:
         backend = FakeFirewall()
@@ -911,6 +1017,160 @@ class AuditWiringTests(ServiceTestCase):
         text = target.read_text(encoding="utf-8-sig")
         self.assertIn("192.168.1.x", text)
         self.assertNotIn("192.168.1.25", text)
+
+
+class PanelCodeLabelTests(unittest.TestCase):
+    """Bulgu 4c: panel kodlarının ekranda ve dışa aktarımda Türkçe, tekrarsız karşılığı."""
+
+    STAMP = "2026-11-28T10:00:00+03:00"
+
+    def line(self, **fields: object) -> str:
+        from okul_zili.app import format_log_line
+
+        return format_log_line({"zaman": self.STAMP, "seviye": "kritik", **fields})
+
+    def row(self, **fields: str) -> dict[str, str]:
+        from okul_zili.app import audit_export_row
+
+        return audit_export_row(fields)
+
+    def test_network_listener_failures_are_turkish_and_not_repeated(self) -> None:
+        from okul_zili.app import LOG_DETAIL_LABELS
+
+        cases = (
+            ("adres_yok", "adres_yok"),
+            ("kapi_kullanimda", "kapi_kullanimda"),
+            ("soket", "hata"),
+        )
+        for reason, detail in cases:
+            with self.subTest(ayrinti=detail):
+                text = self.line(olay="panel_baslatilamadi", neden=reason, dinleyici="ag", ayrinti=detail)
+                shown = text.split(": ", 1)[1]
+                label = LOG_DETAIL_LABELS[detail]
+                self.assertEqual(1, shown.count(label), text)
+                self.assertEqual(1, shown.count("ağ dinleyicisi"), text)
+                self.assertNotIn("_", shown)
+                self.assertNotIn(detail.replace("_", " "), shown.replace(label, "").replace("hatası", ""))
+                pieces = shown.split(" — ")
+                self.assertEqual(len(pieces), len(set(pieces)), text)
+        missing = self.line(olay="panel_baslatilamadi", neden="adres_yok", dinleyici="ag", ayrinti="adres_yok")
+        self.assertIn("seçili ağ adresi bu bilgisayarda yok", missing)
+        self.assertNotIn("soket", missing)
+        self.assertTrue(
+            missing.endswith("Yerel panel başlatılamadı: ağ dinleyicisi — seçili ağ adresi bu bilgisayarda yok"),
+            missing,
+        )
+        busy = self.line(olay="panel_baslatilamadi", neden="kapi_kullanimda", dinleyici="ag", ayrinti="kapi_kullanimda")
+        self.assertTrue(busy.endswith("Yerel panel başlatılamadı: ağ dinleyicisi — kapı kullanımda"), busy)
+
+    def test_login_lock_kind_is_shown_in_turkish(self) -> None:
+        from okul_zili.app import _AUDIT_DETAIL_VALUE_LABELS
+        from okul_zili.panel_control import ALARM_SUSTAINED, ALARM_SUSTAINED_CLIENT
+
+        for kind in (ALARM_SUSTAINED, ALARM_SUSTAINED_CLIENT):
+            with self.subTest(tur=kind):
+                label = _AUDIT_DETAIL_VALUE_LABELS["tur"][kind]
+                self.assertIn("24 saat", label)
+                exported = self.row(olay="panel_giris_kilidi", ayrinti=f"tur={kind}")
+                self.assertEqual(f"tür: {label}", exported["ayrinti"])
+                self.assertIn(label, self.line(olay="panel_giris_kilidi", tur=kind))
+        self.assertNotEqual(
+            _AUDIT_DETAIL_VALUE_LABELS["tur"][ALARM_SUSTAINED],
+            _AUDIT_DETAIL_VALUE_LABELS["tur"][ALARM_SUSTAINED_CLIENT],
+        )
+
+    def test_firewall_export_row_is_turkish(self) -> None:
+        asked = self.row(olay="panel_guvenlik_duvari", eylem="kur", ayrinti="durum=istendi,kapi=8765")
+        self.assertEqual(("kuralı kur", "durum: yönetici izni istendi; kapı: 8765"), (asked["eylem"], asked["ayrinti"]))
+        removed = self.row(olay="panel_guvenlik_duvari", eylem="kaldir", ayrinti="durum=yok,kapi=8765")
+        self.assertEqual(("kuralı kaldır", "durum: kural kaldırıldı; kapı: 8765"), (removed["eylem"], removed["ayrinti"]))
+        # HTTP durum kodu olduğu gibi geçer; eylem kaydının eylem çevirisi değişmez.
+        request = self.row(olay="panel_istek_reddi", ayrinti="neden=host,durum=421")
+        self.assertEqual("neden: geçersiz Host başlığı; durum: 421", request["ayrinti"])
+        self.assertEqual("Zil çal", self.row(olay="eylem", eylem="zil_cal")["eylem"])
+
+    def test_combined_listener_detail_exports_without_raw_codes(self) -> None:
+        missing = self.row(olay="panel_baslatilamadi", ayrinti="adres_yok,dinleyici=ag")
+        self.assertEqual("seçili ağ adresi bu bilgisayarda yok; dinleyici: ağ", missing["ayrinti"])
+        busy = self.row(olay="panel_baslatilamadi", ayrinti="kapi_kullanimda,dinleyici=ag")
+        self.assertEqual("kapı kullanımda; dinleyici: ağ", busy["ayrinti"])
+        repeat = self.row(olay="panel_istek_reddi", ayrinti="neden=host,durum=421,tekrar=3")
+        self.assertTrue(repeat["ayrinti"].startswith("neden: geçersiz Host başlığı; durum: 421; "), repeat["ayrinti"])
+        self.assertIn("3", repeat["ayrinti"])
+
+    def test_every_panel_code_has_a_turkish_label(self) -> None:
+        """remote_panel / remote_access / panel_control'ün ürettiği her kodu kaynaktan tarar."""
+        import ast
+
+        from okul_zili import panel_control, remote_panel
+        from okul_zili.app import (
+            _AUDIT_DETAIL_VALUE_LABELS,
+            LOG_DETAIL_LABELS,
+            LOG_FIREWALL_ACTION_LABELS,
+            LOG_FIREWALL_STATE_LABELS,
+            LOG_REASON_LABELS,
+        )
+
+        def strings(node: ast.AST) -> set[str]:
+            return {item.value for item in ast.walk(node) if isinstance(item, ast.Constant) and isinstance(item.value, str)}
+
+        def resolve(node: ast.AST, module: object) -> set[str]:
+            if isinstance(node, ast.Name) and isinstance(getattr(module, node.id, None), str):
+                return {getattr(module, node.id)}
+            return strings(node)
+
+        reasons: set[str] = set()
+        details: set[str] = set()
+        states: set[str] = set()
+        actions: set[str] = set()
+        for module in (remote_panel, remote_access, panel_control):
+            tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name == "_admit":
+                    for item in ast.walk(node):
+                        if isinstance(item, ast.Return) and item.value is not None:
+                            details |= strings(item.value)
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+                args = node.args
+                for keyword in node.keywords:
+                    if keyword.arg == "neden":
+                        reasons |= resolve(keyword.value, module)
+                    elif keyword.arg == "ayrinti":
+                        details |= resolve(keyword.value, module)
+                    elif keyword.arg == "durum" and module is panel_control:
+                        states |= strings(keyword.value)
+                if name == "_HttpError" and len(args) >= 2:
+                    reasons |= resolve(args[1], module)
+                elif name == "_reject" and len(args) >= 3:
+                    reasons |= resolve(args[2], module)
+                elif name == "_fail" and len(args) >= 2:
+                    reasons |= resolve(args[1], module)
+                elif name == "_network_failed" and len(args) >= 4:
+                    details |= resolve(args[0], module)
+                    reasons |= resolve(args[3], module)
+                elif name == "ClientDecision" and len(args) >= 2:
+                    allowed = args[0]
+                    if isinstance(allowed, ast.Constant) and allowed.value is False:
+                        details |= resolve(args[1], module)
+                elif name == "_firewall_change" and args:
+                    actions |= resolve(args[0], module)
+        # Tarama gerçekten bir şey bulmalı (kaynak biçimi değişirse test boşa geçmesin).
+        self.assertTrue({"adres_yok", "kapi_kullanimda", "hata", "liste_disi", "adres_basi"} <= details, details)
+        self.assertTrue({"host", "soket", "kapi_kullanimda", "guvenlik_duvari"} <= reasons, reasons)
+        self.assertTrue({"istendi", "yapilamadi"} <= states, states)
+        self.assertEqual({"kur", "kaldir"}, actions)
+        details.discard("")
+        self.assertEqual(set(), details - set(LOG_DETAIL_LABELS), "etiketsiz ayrıntı kodu")
+        self.assertEqual(set(), reasons - set(LOG_REASON_LABELS), "etiketsiz neden kodu")
+        self.assertEqual(set(), (states | {"var", "yok"}) - set(LOG_FIREWALL_STATE_LABELS), "etiketsiz durum kodu")
+        self.assertEqual(set(), actions - set(LOG_FIREWALL_ACTION_LABELS), "etiketsiz güvenlik duvarı işlemi")
+        lock_kinds = {panel_control.ALARM_SUSTAINED, panel_control.ALARM_SUSTAINED_CLIENT}
+        self.assertEqual(set(), lock_kinds - set(_AUDIT_DETAIL_VALUE_LABELS.get("tur", {})), "etiketsiz kilit türü")
+        # Ağ dinleyicisi hata kodları (açılamama durumları) da etiketli olmalı.
+        for name in ("NETWORK_ADDRESS_MISSING", "NETWORK_PORT_BUSY", "NETWORK_ERROR"):
+            self.assertIn(getattr(remote_panel, name), LOG_DETAIL_LABELS, name)
 
 
 if __name__ == "__main__":

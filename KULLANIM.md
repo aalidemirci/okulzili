@@ -11,7 +11,7 @@
 ## Gün içinde
 
 - Normal durumda uygulama açık ya da küçültülmüş bırakılır.
-- Pencerenin kapatma düğmesi uygulamayı sonlandırmaz; sistem tepsisine gizler. Tepsi simgesine çift tıklayarak pencereyi yeniden açabilirsiniz.
+- Pencerenin kapatma düğmesi uygulamayı sonlandırmaz. Windows'ta pencereyi sistem tepsisine gizler; tepsi simgesine çift tıklayarak yeniden açabilirsiniz. Pardus/Linux'ta (ve tepsi simgesi kullanılamadığında) "Pencere küçültülsün mü?" diye sorar: **Evet** görev çubuğuna küçültür, **Hayır** onayınızla uygulamayı tamamen kapatır.
 - Tepsi simgesi mavi ise sistem etkin, gri ise ziller duraklatılmış, kırmızı ise kritik uyarı vardır.
 - Hemen zil gerekirse **Genel durum → Hızlı eylemler** bölümündeki **Öğrenci zilini çal**, **Öğretmen zilini çal** veya **Teneffüs zilini çal** düğmesini kullanın.
 - Bir zil çalarken ikinci düğmeye basılırsa sistem çift sesi engeller.
@@ -76,6 +76,7 @@ Ortak sınav ya da yazılı haftasında ders zili yerine sınav anonslarını ç
 4. **Hazırlık anonsu** kaç dakika önce çalsın, belirleyin (varsayılan 5; 0 yazarsanız hazırlık anonsu çalmaz).
 5. **Sınav saatleri dışında ders zilleri çalmaya devam etsin** açıkken yalnız sınav penceresindeki (hazırlık anonsundan süre bitimine kadar) ders zilleri susar; kapatırsanız o günlerde haftalık ders zillerinin tümü susar.
 6. Penceredeki **Önizleme** çalacak anonsları ve ilk sınav günü susacak zilleri gösterir. **Takvime ekle** ile kaydedin; planı tablodan çift tıklayarak yeniden düzenleyebilirsiniz.
+7. Aynı güne iki ayrı sınav planı düşebilir (ör. ortak sınav ile okul sınavı); iki planın anonsları da çalar. Ancak saatleri, hazırlık anonsundan süre bitimine kadar birbirine değmemelidir; değerse **Sınav saatleri çakışıyor** uyarısı çıkar ve plan kaydedilmez.
 
 Her oturumda üç anons çalar: hazırlık ("Sevgili öğrenciler, sınav birazdan başlayacaktır. Lütfen salondaki yerlerinizi alınız."), başlangıç ("Sınavınız başlamıştır. Hepinize başarılar dileriz.") ve süre bitti ("Sınav süresi sona ermiştir. Lütfen kalemlerinizi bırakınız."). Her anonstan önce kısa bir çan melodisi vardır. Anonslar anons ses çıkışından çalar; **Sesler ve sirenler → Sınav anonsları** grubundan dinlenebilir ve **Dosya seç** ile kendi kaydınızla değiştirilebilir. Sınav gününde planlanmış bir tören varsa tören de çalar.
 
@@ -277,13 +278,13 @@ Sorumlu (görev): ______________________   Dâhili telefon: __________
 
 ## Yedek alma ve başka bilgisayara taşıma
 
-Yönetici profiliyle üst çubuktaki **Yönetim → Yedekleme ve geri yükleme** bölümünü kullanın. `.okulzili` dosyası programı ve kullanılan sesleri içerir; PIN, günlükler, yerel panel ayarı/parolası ve denetim izini içermez. Geri yüklemeden önce seçtiğiniz dosyanın doğru okula ait olduğunu doğrulayın.
+Yönetici profiliyle üst çubuktaki **Yönetim → Yedekleme ve geri yükleme** bölümünü kullanın. `.okulzili` dosyası programı ve kullanılan sesleri içerir; PIN, günlükler, yerel panel ayarı/parolası ve denetim izini içermez. Geri yüklemede yedekte ses dosyası (`sesler/*.wav`) dışında bir dosya bulunursa yedek hiç uygulanmaz. Geri yüklemeden önce seçtiğiniz dosyanın doğru okula ait olduğunu doğrulayın.
 
 ## Gün sonu
 
 - Ertesi gün için **Sistem kontrolü** sayfasına bakın; özellikle yarınki tören satırını inceleyin.
 - Bilgisayarı kapatmak yerine okul politikasındaki yöntemi izleyin. Elektrik kesintisi sonrası otomatik açılış yapılandırılmış olmalıdır.
-- Uygulamayı tamamen kapatırsanız zil çalmaz. Tam kapatma için tepsi menüsündeki **Uygulamayı kapat** komutunu kullanın ve onaylayın.
+- Uygulamayı tamamen kapatırsanız zil çalmaz. Tam kapatma için tepsi menüsündeki **Uygulamayı kapat** komutunu kullanın ve onaylayın; Pardus/Linux'ta pencerenin kapatma düğmesindeki soruya **Hayır** demek de aynı işi görür.
 
 ## Acil durumda
 

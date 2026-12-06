@@ -37,7 +37,7 @@ from .defaults import (
     reset_weekly_schedule,
 )
 from .domain import AcademicCalendar, DateRange, DateRule, DaySchedule, EventSpec, EventType, ExceptionKind, SchoolConfig, SessionSchedule, sort_specs
-from .event_log import configure_logging, log_event
+from .event_log import configure_logging, export_masked_log, log_event
 from .instance import SingleInstanceLock
 from .panel_control import (
     ALARM_GLOBAL,
@@ -60,7 +60,7 @@ from .sound_assets import ensure_generated_sounds, restore_bundled_sound, restor
 from .time_check import check_time
 from .update_check import DOWNLOAD_PAGE, ReleaseInfo, UpdateCheckError, UpdateState, fetch_latest
 from .sound_catalog import SOUND_BY_ID, SOUND_DEFINITIONS, download_official_sound, import_audio_file
-from .tray import TrayController
+from .tray import CLOSE_HIDE, TrayController, close_button_action
 from .ui_theme import (
     ACCENT,
     ACCENT_HOVER,
@@ -313,6 +313,11 @@ LOG_DETAIL_LABELS = {
     "adres_basi": "adres başına bağlantı sınırı",
     "ag_toplami": "ağ bağlantı sınırı",
     "toplam": "toplam bağlantı sınırı",
+    # Ağ dinleyicisinin açılamama kodları (``remote_panel.NETWORK_*``). Metinler
+    # bağlamdan bağımsızdır: satırda "ağ dinleyicisi" zaten ayrıca yazılır.
+    "adres_yok": "seçili ağ adresi bu bilgisayarda yok",
+    "kapi_kullanimda": "kapı kullanımda",
+    "hata": "beklenmeyen hata",
 }
 LOG_FIREWALL_ACTION_LABELS = {"kur": "kuralı kur", "kaldir": "kuralı kaldır"}
 LOG_FIREWALL_STATE_LABELS = {
@@ -346,6 +351,7 @@ LOG_REASON_LABELS = {
     "kapi_kullanimda": "kapı kullanımda",
     "dosya": "panel dosyaları okunamadı",
     "soket": "soket hatası",
+    "adres_yok": "seçili ağ adresi bu bilgisayarda yok",
     "is_parcacigi": "iş parçacığı başlatılamadı",
     "guvenlik_duvari": "güvenlik duvarı kuralı yok ya da uygun değil",
     "bilinmiyor": "bilinmeyen neden",
@@ -420,8 +426,11 @@ def _panel_detail(code: str, item: dict[str, object]) -> str:
         parts.append("ağ dinleyicisi")
     if item.get("neden"):
         parts.append(_log_text(LOG_REASON_LABELS, item["neden"]))
-    if item.get("ayrinti"):
+    if item.get("ayrinti") and item.get("ayrinti") != item.get("neden"):
+        # ``neden`` ile aynı kod (ör. kapi_kullanimda) ikinci kez yazılmaz.
         parts.append(_log_text(LOG_DETAIL_LABELS, item["ayrinti"]))
+    if code == "panel_giris_kilidi" and item.get("tur"):
+        parts.append(_log_text(_AUDIT_DETAIL_VALUE_LABELS["tur"], item["tur"]))
     if code == "panel_istek_reddi" and item.get("durum"):
         parts.append(f"HTTP {item['durum']}")
     if item.get("adet"):
@@ -484,6 +493,13 @@ _AUDIT_DETAIL_VALUE_LABELS: dict[str, dict[str, str]] = {
     "etkin": {"evet": "açık", "hayir": "kapalı"},
     "dinleyici": {"ag": "ağ", "yerel": "bu bilgisayar"},
     "kova": {"gurultu": "reddedilen istekler", "guvenlik": "reddedilen girişler", "oturum": "oturum retleri"},
+    # ``panel_giris_kilidi`` türü (panel_control.ALARM_SUSTAINED*; iletileri ALARM_MESSAGES'ta).
+    "tur": {
+        "surekli": "24 saatlik deneme sınırı aşıldı (ağ kilidi: birden çok ağ cihazı)",
+        "surekli_adres": "24 saatlik deneme sınırı aşıldı (tek cihazın kendi kilidi)",
+    },
+    # Güvenlik duvarı işleminin durumu; HTTP durum kodları (421…) olduğu gibi geçer.
+    "durum": LOG_FIREWALL_STATE_LABELS,
 }
 
 
@@ -525,7 +541,9 @@ def audit_export_row(entry: object) -> dict[str, str]:
     if shown.get("kaynak") == "yerel":
         shown["kaynak"] = "zil bilgisayarının penceresi"
     if shown.get("eylem"):
-        shown["eylem"] = _log_text(LOG_ACTION_LABELS, shown["eylem"])
+        # Güvenlik duvarı kaydının eylemi (kur/kaldir) kendi sözlüğünden çevrilir.
+        actions = LOG_FIREWALL_ACTION_LABELS if code == "panel_guvenlik_duvari" else LOG_ACTION_LABELS
+        shown["eylem"] = _log_text(actions, shown["eylem"])
     if shown.get("ses"):
         shown["ses"] = _sound_label(shown["ses"]) or shown["ses"]
     if shown.get("sonuc"):
@@ -720,7 +738,9 @@ class OkulZiliApp:
             on_toggle_mute=lambda: self._post_to_ui(self._toggle_mute_today),
             on_exit=lambda: self._post_to_ui(self._request_exit),
         )
-        tray_started = self.tray.start()
+        # root.after: GTK/AppIndicator tepsisinde GLib bağlamı Tk ana iş
+        # parçacığında pompalanır (diğer arka uçlarda kullanılmaz).
+        tray_started = self.tray.start(schedule=self.root.after)
         log_event(self.logger, "sistem_tepsisi", etkin=tray_started)
         self._start_scheduler_worker()
         self._start_time_check_worker()
@@ -3001,7 +3021,7 @@ class OkulZiliApp:
             rules = [*self.config.date_rules, rule]
             rules.sort(key=lambda item: (item.start, item.end, item.name))
             self._apply_config(replace(self.config, date_rules=rules))
-        ExamDialog(self.root, None, self.config.combined_weekly, save)
+        ExamDialog(self.root, None, self.config.combined_weekly, save, other_rules=tuple(self.config.date_rules))
 
     def _add_ceremony(self) -> None:
         if not self._require_permission("yapilandir"):
@@ -3025,7 +3045,9 @@ class OkulZiliApp:
             rules.sort(key=lambda item: (item.start, item.end, item.name))
             self._apply_config(replace(self.config, date_rules=rules))
         if existing.is_planned_exam:
-            ExamDialog(self.root, existing, self.config.combined_weekly, save)
+            # Çakışma denetimi düzenlenen kuralın kendisini (konumuyla) dışarıda bırakır.
+            others = tuple(rule for position, rule in enumerate(self.config.date_rules) if position != index)
+            ExamDialog(self.root, existing, self.config.combined_weekly, save, other_rules=others)
             return
         RuleEditor(self.root, existing, {day: self.config.combined_weekly(day) for day in range(7)}, save)
 
@@ -3537,10 +3559,21 @@ class OkulZiliApp:
         if not destination:
             return
         try:
+            # Yetki istenmez (nöbetçi destek için günlük gönderebilir); bu
+            # yüzden panel istemcilerinin adresleri dosyaya maskelenerek
+            # yazılır (5a). Ekrandaki günlük görünümü maskesiz kalır.
             source = self.data_dir / "gunlukler" / "okul-zili.jsonl"
-            Path(destination).write_bytes(source.read_bytes())
+            count = export_masked_log(source, Path(destination))
         except OSError as exc:
             messagebox.showerror("Dışa aktarma hatası", str(exc), parent=self.root)
+            return
+        messagebox.showinfo(
+            "Günlük dışa aktarıldı",
+            f"{count} satır yazıldı. Ağ adreslerinin son bölümü gizlendi "
+            "(ör. 192.168.1.x); bu bilgisayardan yapılan erişimler "
+            "“bu bilgisayar” olarak görünür.",
+            parent=self.root,
+        )
 
     def _export_audit_trail(self) -> None:
         """Denetim izini adresleri maskeleyerek dışa aktarır (K9); yalnız yerel yönetici."""
@@ -3597,17 +3630,14 @@ class OkulZiliApp:
             self._window_restore_state = state
 
     def _hide_to_taskbar(self) -> None:
-        # Çarpı düğmesi uygulamayı kapatmaz: zil sistemi sistem tepsisinde
-        # çalışmaya devam eder. Kapatma yalnız tepsi menüsünden yapılır.
+        # Windows'ta tepsi hazırsa çarpı düğmesi uygulamayı kapatmaz: pencere
+        # gizlenir, zil sistemi tepside sürer, kapatma tepsi menüsündendir.
+        # Linux'ta (tepsi olsa da) ve tepsi hazır değilken kullanıcıya sorulur:
+        # AppIndicator simgesi bazı masaüstlerinde görünmez ve gizlenen
+        # pencere geri çağrılamaz; Evet küçültür (7.7), Hayır kapatır.
         self._remember_window_state()
-        if self.tray.available:
-            if sys.platform == "win32":
-                self.root.withdraw()
-            else:
-                # Linux masaüstlerinde AppIndicator simgesi görünmeyebilir (tepsi
-                # "kullanılabilir" görünse de); pencere yok edilmez, görev
-                # çubuğu girdisi kalır (7.7).
-                self.root.iconify()
+        if close_button_action(sys.platform, self.tray.available) == CLOSE_HIDE:
+            self.root.withdraw()
             self.tray.notify("Uygulama sistem tepsisinde çalışmaya devam ediyor.")
             log_event(self.logger, "pencere_tepsiye_alindi")
             return
@@ -3811,9 +3841,16 @@ def main() -> int:
             lambda: None,
             lambda: None,
         )
+        # start() yalnız simge gerçekten hazırsa True döner; stop() her yolda
+        # çağrılır, yoksa pystray'in daemon olmayan iş parçacığı süreci asılı
+        # tutar. Tk döngüsü olmadığından GTK ailesinde GLib kuyruğu elle işlenir.
         if not tray.start():
             return 3
-        tray.update_status("Okul Zili — Tepsi kontrolü", critical=False, paused=False)
+        try:
+            tray.update_status("Okul Zili — Tepsi kontrolü", critical=False, paused=False)
+            tray.pump()
+        finally:
+            tray.stop()
         return 0
     if "--ilk-kurulum-kontrol" in sys.argv:
         root = ctk.CTk()
