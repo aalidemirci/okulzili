@@ -69,29 +69,41 @@ from .ui_theme import (
     BORDER,
     CANVAS,
     CRITICAL,
+    CRITICAL_BG,
+    CRITICAL_TEXT,
     DANGER,
     DANGER_HOVER,
+    DISPLAY_FONT_FAMILY,
     HOVER,
     INFO_BG,
     INFO_TEXT,
     INK,
     INK_SUBTLE,
     INPUT,
+    MONO_FONT_FAMILY,
     MUTED,
     NAV_BG,
     NAV_HOVER,
     NAV_MUTED,
     NAV_TEXT,
+    ROW_ALT,
     SUCCESS,
     SUCCESS_BG,
     SURFACE,
     SURFACE_ALT,
+    UI_FONT_FAMILY,
     WARNING,
     WARNING_BG,
     WARNING_TEXT,
+    display_font,
+    filter_log_records,
+    format_countdown,
     load_appearance,
+    mono_font,
+    operational_banner,
     resolve,
     save_appearance,
+    ui_font,
 )
 
 
@@ -721,6 +733,8 @@ class OkulZiliApp:
         self._scheduler_failure_count = 0
         self._scheduler_last_success_at: datetime | None = None
         self._dashboard_after_id: str | None = None
+        # Duraklat/sessiz düğmelerine son uygulanan (paused, muted) biçimi.
+        self._action_buttons_key: tuple[bool, bool] | None = None
         self._dashboard_layout_after_id: str | None = None
         self._window_restore_state = "normal"
         self.appearance_path = self.data_dir / "arayuz.json"
@@ -1015,8 +1029,10 @@ class OkulZiliApp:
         self.role_label = ctk.CTkLabel(heading, text=f"  •  {ROLE_LABELS.get(self.role, self.role)} profili", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12))
         self.role_label.pack(side="left")
         # Yalnız panel çalışırken görünür (bkz. _render_panel_badge).
-        self.panel_badge = ctk.CTkLabel(heading, text="", fg_color=WARNING_BG, text_color=WARNING_TEXT, corner_radius=8, padx=10, pady=4, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"))
-        self.clock_label =ctk.CTkLabel(top, text="", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold"))
+        self.panel_badge = ctk.CTkLabel(heading, text="", fg_color=WARNING_BG, text_color=WARNING_TEXT, corner_radius=8, padx=10, pady=4, font=ui_font(12, "bold"))
+        # Duraklatma / sessize alma / canlı yayın rozeti: zilleri durdurduğunu unutmamak için üst çubukta da görünür.
+        self.status_badge = ctk.CTkLabel(heading, text="", fg_color=DANGER, text_color="#FFFFFF", corner_radius=8, padx=10, pady=4, font=ui_font(12, "bold"))
+        self.clock_label = ctk.CTkLabel(top, text="", text_color=INK_SUBTLE, font=ui_font(13, "bold"))
         self.clock_label.pack(side="right", padx=(16, 0))
         self.header_stop_button = ctk.CTkButton(top, text="■  Sesi durdur", width=118, height=40, corner_radius=10, fg_color=DANGER, hover_color=DANGER_HOVER, text_color="#FFFFFF", command=self._stop_audio, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"))
         self.header_stop_button.pack(side="right", padx=(8, 0))
@@ -1036,6 +1052,16 @@ class OkulZiliApp:
 
         self.page_host = ctk.CTkFrame(content, fg_color="transparent", corner_radius=0)
         self.page_host.pack(fill="both", expand=True, padx=28, pady=(0, 22))
+        # Kalıcı durum şeridi: ziller duraklatıldığında, bugün sessize alındığında
+        # veya bir yayın sürerken hangi sayfada olunursa olunsun üstte görünür ve
+        # tek tıkla "Zilleri sürdür" / "Sessize almayı kaldır" / "Durdur" sunar.
+        self.status_strip = ctk.CTkFrame(content, fg_color=CRITICAL_BG, corner_radius=12, border_width=1, border_color=DANGER)
+        self.status_strip_label = ctk.CTkLabel(self.status_strip, text="", anchor="w", justify="left", text_color=CRITICAL_TEXT, font=ui_font(12, "bold"))
+        self.status_strip_label.pack(side="left", fill="x", expand=True, padx=(14, 10), pady=9)
+        self.status_resume_button = ctk.CTkButton(self.status_strip, text="▶  Zilleri sürdür", width=136, height=32, corner_radius=8, fg_color=DANGER, hover_color=DANGER_HOVER, text_color="#FFFFFF", command=lambda: self._set_scheduler_paused(False), font=ui_font(12, "bold"))
+        self.status_unmute_button = ctk.CTkButton(self.status_strip, text="Sessize almayı kaldır", width=156, height=32, corner_radius=8, fg_color=SURFACE, hover_color=HOVER, text_color=WARNING_TEXT, border_width=1, border_color=WARNING, command=lambda: self._set_muted_today(False), font=ui_font(12, "bold"))
+        self.status_stop_button = ctk.CTkButton(self.status_strip, text="■  Durdur", width=102, height=32, corner_radius=8, fg_color=DANGER, hover_color=DANGER_HOVER, text_color="#FFFFFF", command=self._stop_audio, font=ui_font(12, "bold"))
+        self._status_banner_key: object = None
         # Panel şeridi (K8): yalnız panel çalışırken, sayfaların üstünde görünür
         # (bkz. _render_panel_badge). Adres, son uzak eylem ve tek tık kapatma.
         strip_font = ctk.CTkFont("Segoe UI Variable Text", 11, "bold")
@@ -1092,25 +1118,25 @@ class OkulZiliApp:
             page.grid(row=0, column=0, sticky="nsew")
         self.nav_buttons: dict[str, ctk.CTkButton] = {}
         for key, label in (
-            ("durum", "Genel durum"),
-            ("program", "Ders zilleri"),
-            ("takvim", "Akademik takvim"),
-            ("istisnalar", "Tatil ve törenler"),
-            ("sesler", "Sesler ve sirenler"),
-            ("kontrol", "Sistem kontrolü"),
-            ("gunluk", "Olay günlüğü"),
+            ("durum", "◉   Genel durum"),
+            ("program", "◷   Ders zilleri"),
+            ("takvim", "▦   Akademik takvim"),
+            ("istisnalar", "★   Tatil ve törenler"),
+            ("sesler", "♪   Sesler ve sirenler"),
+            ("kontrol", "✓   Sistem kontrolü"),
+            ("gunluk", "≡   Olay günlüğü"),
         ):
-            button = ctk.CTkButton(sidebar, text=label, anchor="w", command=lambda selected=key: self._show_page(selected), height=46, corner_radius=10, fg_color="transparent", hover_color=NAV_HOVER, text_color=NAV_TEXT, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold"))
+            button = ctk.CTkButton(sidebar, text=label, anchor="w", command=lambda selected=key: self._show_page(selected), height=46, corner_radius=10, fg_color="transparent", hover_color=NAV_HOVER, text_color=NAV_TEXT, font=ui_font(13, "bold"))
             button.pack(fill="x", padx=12, pady=3)
             self.nav_buttons[key] = button
-        self.version_label = ctk.CTkLabel(sidebar, text=f"Sürüm {__version__}\nÇevrimdışı çalışma hazır", justify="left", anchor="w", text_color=NAV_MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 11))
+        self.version_label = ctk.CTkLabel(sidebar, text=f"Sürüm {__version__}\nÇevrimdışı çalışma hazır", justify="left", anchor="w", text_color=NAV_MUTED, font=ui_font(11))
         self.version_label.pack(side="bottom", fill="x", padx=24, pady=(8, 18))
         # Yalnız yeni sürüm bilindiğinde, sürüm satırının hemen üstünde görünür.
-        self.update_nav_button = ctk.CTkButton(sidebar, text="", anchor="w", command=lambda: self._show_page("hakkinda"), height=40, corner_radius=10, fg_color=ACCENT_STRONG, hover_color=ACCENT_HOVER, text_color="#FFFFFF", font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"))
-        about_button = ctk.CTkButton(sidebar, text="Hakkında ve Lisans", anchor="w", command=lambda: self._show_page("hakkinda"), height=44, corner_radius=10, fg_color="transparent", hover_color=NAV_HOVER, text_color=NAV_TEXT, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold"))
+        self.update_nav_button = ctk.CTkButton(sidebar, text="", anchor="w", command=lambda: self._show_page("hakkinda"), height=40, corner_radius=10, fg_color=ACCENT_STRONG, hover_color=ACCENT_HOVER, text_color="#FFFFFF", font=ui_font(12, "bold"))
+        about_button = ctk.CTkButton(sidebar, text="ℹ   Hakkında ve Lisans", anchor="w", command=lambda: self._show_page("hakkinda"), height=44, corner_radius=10, fg_color="transparent", hover_color=NAV_HOVER, text_color=NAV_TEXT, font=ui_font(13, "bold"))
         about_button.pack(side="bottom", fill="x", padx=12, pady=3)
         self.nav_buttons["hakkinda"] = about_button
-        self.theme_button = ctk.CTkButton(sidebar, text="", anchor="w", command=self._toggle_appearance, height=44, corner_radius=10, fg_color="transparent", hover_color=NAV_HOVER, text_color=NAV_TEXT, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold"))
+        self.theme_button = ctk.CTkButton(sidebar, text="", anchor="w", command=self._toggle_appearance, height=44, corner_radius=10, fg_color="transparent", hover_color=NAV_HOVER, text_color=NAV_TEXT, font=ui_font(13, "bold"))
         self.theme_button.pack(side="bottom", fill="x", padx=12, pady=3)
         self._update_theme_button()
         self._build_dashboard()
@@ -1121,20 +1147,23 @@ class OkulZiliApp:
         self._build_preflight()
         self._build_logs()
         self._build_about()
+        # Tablolar artık kurulu: zebra satır etiketleri (oddrow/evenrow) ilk
+        # açılışta da tanımlansın diye tema bir kez daha uygulanır.
+        self._apply_ttk_theme()
         self._show_page("durum")
 
     def _apply_ttk_theme(self) -> None:
         style = self._ttk_style
         style.theme_use("clam")
         style.configure("TFrame", background=resolve(CANVAS))
-        style.configure("TLabel", background=resolve(CANVAS), foreground=resolve(INK), font=("Segoe UI Variable Text", 12))
-        style.configure("Title.TLabel", font=("Segoe UI Semibold", 22), foreground=resolve(INK))
-        style.configure("Subtitle.TLabel", font=("Segoe UI", 12), foreground=resolve(MUTED))
-        style.configure("TButton", font=("Segoe UI Semibold", 11), padding=(14, 10), borderwidth=0)
+        style.configure("TLabel", background=resolve(CANVAS), foreground=resolve(INK), font=(UI_FONT_FAMILY, 12))
+        style.configure("Title.TLabel", font=(DISPLAY_FONT_FAMILY, 22, "bold"), foreground=resolve(INK))
+        style.configure("Subtitle.TLabel", font=(UI_FONT_FAMILY, 12), foreground=resolve(MUTED))
+        style.configure("TButton", font=(UI_FONT_FAMILY, 11, "bold"), padding=(14, 10), borderwidth=0)
         style.configure(
             "Treeview",
-            rowheight=48,
-            font=("Segoe UI Variable Text", 12),
+            rowheight=44,
+            font=(UI_FONT_FAMILY, 12),
             background=resolve(SURFACE),
             fieldbackground=resolve(SURFACE),
             foreground=resolve(INK_SUBTLE),
@@ -1146,16 +1175,16 @@ class OkulZiliApp:
         )
         style.configure(
             "Treeview.Heading",
-            font=("Segoe UI Variable Display Semibold", 11),
+            font=(DISPLAY_FONT_FAMILY, 11, "bold"),
             background=resolve(SURFACE_ALT),
             foreground=resolve(MUTED),
-            padding=(14, 13),
+            padding=(14, 12),
             relief="flat",
         )
         style.configure(
             "Schedule.Treeview",
-            rowheight=34,
-            font=("Segoe UI Variable Text", 11),
+            rowheight=36,
+            font=(UI_FONT_FAMILY, 11),
             background=resolve(SURFACE),
             fieldbackground=resolve(SURFACE),
             foreground=resolve(INK_SUBTLE),
@@ -1163,7 +1192,7 @@ class OkulZiliApp:
         )
         style.configure(
             "Schedule.Treeview.Heading",
-            font=("Segoe UI Variable Display Semibold", 10),
+            font=(DISPLAY_FONT_FAMILY, 10, "bold"),
             background=resolve(SURFACE_ALT),
             foreground=resolve(MUTED),
             padding=(10, 9),
@@ -1175,6 +1204,11 @@ class OkulZiliApp:
             foreground=[("selected", resolve(ACCENT_INK))],
         )
         style.map("Treeview.Heading", background=[("active", resolve(HOVER))])
+        for tree_name in ("schedule_tree", "rules_tree", "sound_tree", "preflight_tree"):
+            tree = getattr(self, tree_name, None)
+            if tree is not None:
+                tree.tag_configure("oddrow", background=resolve(ROW_ALT))
+                tree.tag_configure("evenrow", background=resolve(SURFACE))
         if hasattr(self, "preflight_tree"):
             self.preflight_tree.tag_configure("kritik", foreground=resolve(CRITICAL))
             self.preflight_tree.tag_configure("uyarı", foreground=resolve(WARNING))
@@ -1284,10 +1318,11 @@ class OkulZiliApp:
         self.hero_date.pack(fill="x")
         next_column = ctk.CTkFrame(self.dashboard_hero, fg_color="transparent")
         next_column.grid(row=0, column=1, sticky="nsew", padx=(8, 20), pady=(10, 12))
-        ctk.CTkLabel(next_column, text="SONRAKİ ZİL", text_color="#99F6E4", font=ctk.CTkFont("Segoe UI Variable Text", 11, "bold"), anchor="w").pack(fill="x")
-        self.next_label = ctk.CTkLabel(next_column, text="—", text_color="#FFFFFF", font=ctk.CTkFont("Segoe UI Variable Display", 34, "bold"), anchor="w")
+        self.next_heading_label = ctk.CTkLabel(next_column, text="SONRAKİ ZİL", text_color="#99F6E4", font=ui_font(11, "bold"), anchor="w")
+        self.next_heading_label.pack(fill="x")
+        self.next_label = ctk.CTkLabel(next_column, text="—", text_color="#FFFFFF", font=display_font(34, "bold"), anchor="w")
         self.next_label.pack(fill="x")
-        self.next_detail = ctk.CTkLabel(next_column, text="", text_color="#CCFBF1", font=ctk.CTkFont("Segoe UI Variable Text", 12), anchor="w", justify="left")
+        self.next_detail = ctk.CTkLabel(next_column, text="", text_color="#CCFBF1", font=ui_font(12), anchor="w", justify="left")
         self.next_detail.pack(fill="x")
 
         self.dashboard_health = ctk.CTkFrame(self.dashboard_overview, fg_color=SURFACE, corner_radius=16, border_width=1, border_color=BORDER, height=150)
@@ -1972,6 +2007,9 @@ class OkulZiliApp:
             self.run_button,
             self.defer_button,
             self.mute_button,
+            self.status_resume_button,
+            self.status_unmute_button,
+            self.status_stop_button,
             *self.drill_buttons,
             *self.sound_ceremony_buttons,
             *self.dashboard_operational_buttons,
@@ -2041,9 +2079,46 @@ class OkulZiliApp:
         self._action_button(toolbar, "Yenile", self._refresh_logs, primary=True, width=86).pack(side="left")
         self._action_button(toolbar, "Dışa aktar", self._export_logs).pack(side="left", padx=8)
         self._action_button(toolbar, "Pilot denetimi", self._analyze_pilot_logs, width=126).pack(side="left")
+        self.log_filter_var = tk.StringVar(value="Tümü")
+        self._log_filter_codes = {"Tümü": "tumu", "Uyarılar": "uyari", "Kritik": "kritik", "Panel": "panel"}
+        ctk.CTkSegmentedButton(
+            toolbar,
+            values=list(self._log_filter_codes),
+            variable=self.log_filter_var,
+            command=lambda _value: self._apply_log_filter(),
+            height=36,
+            corner_radius=10,
+            fg_color=SURFACE_ALT,
+            selected_color=ACCENT_STRONG,
+            selected_hover_color=ACCENT_HOVER,
+            unselected_color=SURFACE_ALT,
+            unselected_hover_color=HOVER,
+            text_color=INK_SUBTLE,
+            font=ui_font(11, "bold"),
+        ).pack(side="right")
+        # textvariable verilirse CTkEntry ipucu metnini hiç göstermez; giriş
+        # doğrudan dinlenir. İpucu etkinken get() "" döndürür.
+        self.log_search_entry = ctk.CTkEntry(
+            toolbar,
+            placeholder_text="Günlükte ara…",
+            width=210,
+            height=36,
+            corner_radius=10,
+            fg_color=INPUT,
+            border_color=BORDER,
+            font=ui_font(12),
+        )
+        self.log_search_entry.pack(side="right", padx=(0, 10))
+        self.log_search_entry.bind("<KeyRelease>", lambda _event: self._apply_log_filter(), add="+")
+        # X11'de orta tıkla yapıştırma tuş olayı üretmez; metin sınıf
+        # bağlamasıyla eklendikten sonra süzmek için after_idle kullanılır.
+        self.log_search_entry.bind(
+            "<<PasteSelection>>", lambda _event: self.root.after_idle(self._apply_log_filter), add="+"
+        )
+        self._log_records: list[tuple[str, str, str, str]] = []
         log_card = ctk.CTkFrame(self.logs_page, fg_color=SURFACE, corner_radius=16, border_width=1, border_color=BORDER)
         log_card.pack(fill="both", expand=True)
-        self.log_text = ctk.CTkTextbox(log_card, wrap="none", state="disabled", font=ctk.CTkFont("Cascadia Mono", 11), fg_color=SURFACE, text_color=INK_SUBTLE, border_width=0, corner_radius=14)
+        self.log_text = ctk.CTkTextbox(log_card, wrap="none", state="disabled", font=mono_font(11), fg_color=SURFACE, text_color=INK_SUBTLE, border_width=0, corner_radius=14)
         self.log_text.pack(fill="both", expand=True, padx=6, pady=6)
 
     def _build_about(self) -> None:
@@ -2138,31 +2213,79 @@ class OkulZiliApp:
                 text=f"{now.day} {MONTHS[now.month - 1]} {now.year} {WEEKDAYS[now.weekday()]}"
             )
             next_event = self.scheduler.next_event(now)
+            muted = self.scheduler.state.is_muted(now)
+            paused = not self.scheduler_running
+            next_is_today = bool(next_event and next_event.scheduled_at.date() == now.date())
+            next_when = ""
             if next_event:
+                next_when = (
+                    next_event.scheduled_at.strftime("%H:%M")
+                    if next_is_today
+                    else f"{WEEKDAYS[next_event.scheduled_at.weekday()]}, "
+                    f"{next_event.scheduled_at.strftime('%d.%m.%Y %H:%M')}"
+                )
+            if paused:
+                self.next_heading_label.configure(text="ZİLLER DURAKLATILDI", text_color="#FEE4E2")
+                self.next_label.configure(text="Duraklatıldı")
+                self.next_detail.configure(
+                    text=(
+                        f"Sıradaki ({next_when} · {next_event.label}) "
+                        "sürdürülene kadar çalmayacak."
+                        if next_event
+                        else "Otomatik ziller duraklatıldı; sürdürmeyi unutmayın."
+                    )
+                )
+                tray_title = (
+                    f"Okul Zili — Ziller duraklatıldı · Sonraki: {next_when} {next_event.label}"
+                    if next_event
+                    else "Okul Zili — Ziller duraklatıldı"
+                )
+            elif muted:
+                self.next_heading_label.configure(text="BUGÜN SESSİZDE", text_color="#FFE6A3")
+                self.next_label.configure(text="Bugün zil çalmayacak")
+                # Sessize alma gün sonunda biter: sıradaki olay başka bir
+                # gündeyse "sessize alındı" denmez, o zil normal çalar.
+                if next_event and next_is_today:
+                    muted_detail = f"Planlı sıradaki: {next_when} · {next_event.label} (sessize alındı)."
+                elif next_event:
+                    muted_detail = (
+                        f"Bugün kalan zil yok. Sıradaki: {next_when} · {next_event.label} (normal çalar)."
+                    )
+                else:
+                    muted_detail = "Gün sonuna kadar planlı zil, anons ve tören çalmayacak."
+                self.next_detail.configure(text=muted_detail)
+                tray_title = "Okul Zili — Bugün zil çalma açık"
+            elif next_event:
+                self.next_heading_label.configure(text="SONRAKİ ZİL", text_color="#99F6E4")
                 self.next_label.configure(text=next_event.scheduled_at.strftime("%H:%M"))
+                countdown = format_countdown((next_event.scheduled_at - now).total_seconds())
                 weekday = WEEKDAYS[next_event.scheduled_at.weekday()]
-                self.next_detail.configure(text=f"{next_event.label} · {weekday}, {next_event.scheduled_at.strftime('%d.%m.%Y')}")
-                tray_title = f"Okul Zili — Sonraki: {next_event.scheduled_at.strftime('%H:%M')} {next_event.label}"
+                when_text = (
+                    countdown
+                    if next_event.scheduled_at.date() == now.date()
+                    else f"{weekday}, {next_event.scheduled_at.strftime('%d.%m.%Y')} ({countdown})"
+                )
+                self.next_detail.configure(text=f"{next_event.label} · {when_text}")
+                tray_title = f"Okul Zili — Sonraki: {next_when} {next_event.label}"
             else:
+                self.next_heading_label.configure(text="SONRAKİ ZİL", text_color="#99F6E4")
                 self.next_label.configure(text="Planlanmış zil yok")
                 self.next_detail.configure(text="Önümüzdeki yedi gün içinde etkin olay bulunamadı.")
                 tray_title = "Okul Zili — Planlanmış zil yok"
-            if not self.scheduler_running:
-                tray_title = "Okul Zili — Ziller duraklatıldı · " + tray_title.removeprefix("Okul Zili — ")
             self.tray.update_status(
                 tray_title,
                 critical=self.alerts.has_critical,
-                paused=not self.scheduler_running,
-                muted=self.scheduler.state.is_muted(now),
+                paused=paused,
+                muted=muted,
             )
-            # Duraklatma hizmet katmanından (panel) da değişebilir; düğme her
-            # turda görünen durumla eşitlenir.
-            self.run_button.configure(text="Zilleri duraklat" if self.scheduler_running else "Zilleri sürdür")
-            self.mute_button.configure(
-                text="Bugünkü sessize almayı kaldır"
-                if self.scheduler.state.is_muted(now)
-                else "Bugün zil çalma"
-            )
+            # Duraklatma ve sessize alma düğmeleri aktifken belirgin renge geçer
+            # ki kullanıcı zilleri durdurduğunu ekrana bakınca hemen fark etsin.
+            # Biçim yalnız durum değişince uygulanır (CTkButton.configure her
+            # çağrıda düğmeyi baştan çizer; saniyelik döngüde boşa iş olur).
+            if (paused, muted) != self._action_buttons_key:
+                self._action_buttons_key = (paused, muted)
+                self._style_action_buttons(paused=paused, muted=muted)
+            self._render_operational_status(paused=paused, muted=muted)
             self._render_panel_badge()
             self._poll_panel_alarm()
         finally:
@@ -2171,6 +2294,43 @@ class OkulZiliApp:
             except tk.TclError:
                 # Pencere kapatılırken bekleyen çağrı: yeniden planlama gereksiz.
                 self._dashboard_after_id = None
+
+    def _style_action_buttons(self, *, paused: bool, muted: bool) -> None:
+        if paused:
+            self.run_button.configure(
+                text="▶  Zilleri sürdür",
+                fg_color=DANGER,
+                hover_color=DANGER_HOVER,
+                text_color="#FFFFFF",
+                border_width=0,
+            )
+        else:
+            self.run_button.configure(
+                text="‖  Zilleri duraklat",
+                fg_color=SURFACE,
+                hover_color=HOVER,
+                text_color=INK_SUBTLE,
+                border_width=1,
+                border_color=BORDER,
+            )
+        if muted:
+            self.mute_button.configure(
+                text="Bugünkü sessize almayı kaldır",
+                fg_color=WARNING_BG,
+                hover_color=HOVER,
+                text_color=WARNING_TEXT,
+                border_width=1,
+                border_color=WARNING,
+            )
+        else:
+            self.mute_button.configure(
+                text="Bugün zil çalma",
+                fg_color=SURFACE,
+                hover_color=HOVER,
+                text_color=INK_SUBTLE,
+                border_width=1,
+                border_color=BORDER,
+            )
 
     def _refresh_schedule(self) -> None:
         for item in self.schedule_tree.get_children():
@@ -2238,6 +2398,7 @@ class OkulZiliApp:
                 "end",
                 iid=str(index),
                 values=(row_label, student, start.at.strftime("%H:%M"), transition, end, next_break),
+                tags=("oddrow" if index % 2 else "evenrow",),
             )
 
     def _on_day_changed(self) -> None:
@@ -2649,7 +2810,13 @@ class OkulZiliApp:
                 "kamu_mali_sentez": "Kamu malı beste — yerel sentez",
                 "paket_anons": "Paketle gelen anons — ses: ElevenLabs",
             }.get(definition.source_kind, "Kaynak belirtilmedi")
-            self.sound_tree.insert("", "end", iid=definition.sound_id, values=(definition.category, definition.label, status, source))
+            self.sound_tree.insert(
+                "",
+                "end",
+                iid=definition.sound_id,
+                values=(definition.category, definition.label, status, source),
+                tags=("oddrow" if len(self.sound_tree.get_children()) % 2 else "evenrow",),
+            )
         if selected and self.sound_tree.exists(selected[0]):
             self.sound_tree.selection_set(selected[0])
 
@@ -2759,9 +2926,15 @@ class OkulZiliApp:
         for item in self.preflight_tree.get_children():
             self.preflight_tree.delete(item)
         critical: list[CheckResult] = []
-        for result in results:
+        for index, result in enumerate(results):
             display = {"iyi": "Uygun", "uyarı": "Uyarı", "kritik": "KRİTİK"}[result.level]
-            self.preflight_tree.insert("", "end", values=(display, result.title, result.detail), tags=(result.level,))
+            # Seviye etiketi yazı rengini, zebra etiketi zemini belirler.
+            self.preflight_tree.insert(
+                "",
+                "end",
+                values=(display, result.title, result.detail),
+                tags=(result.level, "oddrow" if index % 2 else "evenrow"),
+            )
             if result.level != "iyi":
                 critical.append(result)
         status = self._autostart_status
@@ -2811,6 +2984,7 @@ class OkulZiliApp:
                 "end",
                 iid=str(index),
                 values=(rule.name, kind_label, rule.start.strftime("%d.%m.%Y"), rule.end.strftime("%d.%m.%Y"), target),
+                tags=("oddrow" if index % 2 else "evenrow",),
             )
         if self.config.date_rules:
             self.rules_empty_label.place_forget()
@@ -2837,6 +3011,60 @@ class OkulZiliApp:
                 self.alert_text.insert("end", f"• {line}\n")
         self.alert_text.configure(state="disabled")
 
+    def _render_operational_status(self, *, paused: bool, muted: bool) -> None:
+        """Duraklatma, bugün sessize alma ve canlı yayın şeridini günceller."""
+        info = self.playback.current()
+        banner = operational_banner(
+            paused=paused,
+            muted=muted,
+            playing_label=(info.label if info is not None else None),
+            playing_elapsed_seconds=(self.playback.busy_seconds() if info is not None else None),
+            recess_music_active=bool(getattr(self, "recess_music", None) and self.recess_music.active),
+        )
+        if banner is None:
+            if self.status_badge.winfo_manager():
+                self.status_badge.pack_forget()
+            if self.status_strip.winfo_manager():
+                self.status_strip.pack_forget()
+            self._status_banner_key = None
+            return
+        key = (
+            banner.tone,
+            banner.badge_text,
+            banner.message,
+            banner.show_resume,
+            banner.show_unmute,
+            banner.show_stop,
+        )
+        if key != self._status_banner_key:
+            self._status_banner_key = key
+            if banner.tone == "critical":
+                badge_bg, badge_fg = DANGER, "#FFFFFF"
+                strip_bg, strip_fg, strip_border = CRITICAL_BG, CRITICAL_TEXT, DANGER
+            elif banner.tone == "warning":
+                badge_bg, badge_fg = WARNING_BG, WARNING_TEXT
+                strip_bg, strip_fg, strip_border = WARNING_BG, WARNING_TEXT, WARNING
+            else:
+                badge_bg, badge_fg = ACCENT_STRONG, "#FFFFFF"
+                strip_bg, strip_fg, strip_border = INFO_BG, INFO_TEXT, ACCENT
+            self.status_badge.configure(text=banner.badge_text, fg_color=badge_bg, text_color=badge_fg)
+            self.status_strip.configure(fg_color=strip_bg, border_color=strip_border)
+            self.status_strip_label.configure(text=banner.message, text_color=strip_fg)
+            for button, visible in (
+                (self.status_stop_button, banner.show_stop),
+                (self.status_unmute_button, banner.show_unmute),
+                (self.status_resume_button, banner.show_resume),
+            ):
+                if visible and not button.winfo_manager():
+                    button.pack(side="right", padx=(0, 10), pady=6)
+                elif not visible and button.winfo_manager():
+                    button.pack_forget()
+        if not self.status_badge.winfo_manager():
+            self.status_badge.pack(side="left", padx=(14, 0))
+        if not self.status_strip.winfo_manager():
+            anchor = self.panel_strip if self.panel_strip.winfo_manager() else self.page_host
+            self.status_strip.pack(fill="x", padx=28, pady=(0, 8), before=anchor)
+
     def _refresh_logs(self) -> None:
         path = self.data_dir / "gunlukler" / "okul-zili.jsonl"
         try:
@@ -2845,16 +3073,35 @@ class OkulZiliApp:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-300:]
         except (OSError, ValueError):
             lines = []
-        rendered: list[str] = []
+        records: list[tuple[str, str, str, str]] = []
         for line in lines:
             try:
                 item = json.loads(line)
-                rendered.append(format_log_line(item) if isinstance(item, dict) else line)
+                if isinstance(item, dict):
+                    records.append(
+                        (
+                            str(item.get("seviye", "")),
+                            str(item.get("olay", "")),
+                            str(item.get("kaynak") or ""),
+                            format_log_line(item),
+                        )
+                    )
+                else:
+                    records.append(("", "", "", line))
             except ValueError:
-                rendered.append(line)
+                records.append(("", "", "", line))
+        self._log_records = records
+        self._apply_log_filter()
+
+    def _apply_log_filter(self) -> None:
+        if not hasattr(self, "log_text"):
+            return
+        category = self._log_filter_codes.get(self.log_filter_var.get(), "tumu") if hasattr(self, "log_filter_var") else "tumu"
+        query = self.log_search_entry.get() if hasattr(self, "log_search_entry") else ""
+        rendered = filter_log_records(getattr(self, "_log_records", ()), category=category, query=query)
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
-        self.log_text.insert("end", "\n".join(rendered))
+        self.log_text.insert("end", "\n".join(rendered) if rendered else "Seçili filtreye uyan günlük kaydı yok.")
         self.log_text.configure(state="disabled")
 
     def _apply_config(self, new_config: SchoolConfig, *, show_error: bool = True) -> bool:
@@ -3116,13 +3363,7 @@ class OkulZiliApp:
             return False
         result = self.service.set_paused(self._local_actor(), paused)
         changed = bool(result.ok and (result.detail or {}).get("changed"))
-        self.run_button.configure(text="Zilleri duraklat" if self.scheduler_running else "Zilleri sürdür")
-        self.tray.update_status(
-            "Okul Zili — Ziller duraklatıldı" if not self.scheduler_running else "Okul Zili — Ziller etkin",
-            critical=self.alerts.has_critical,
-            paused=not self.scheduler_running,
-            muted=self.scheduler.state.is_muted(datetime.now()),
-        )
+        self._refresh_dashboard()
         return changed
 
     def _defer_next(self) -> None:
@@ -4060,9 +4301,27 @@ def main() -> int:
                         result["code"] = 44
                     elif not app.tray.available:
                         result["code"] = 43
+                    elif not app.schedule_tree.tag_configure("oddrow", "background"):
+                        # Zebra satır etiketleri ilk açılışta tanımlı olmalı.
+                        result["code"] = 52
                     else:
-                        result["ok"] = True
-                        result["code"] = 0
+                        # Kalıcı durum şeridi: duraklatınca "Zilleri sürdür"
+                        # kısayoluyla görünür, sürdürünce kendiliğinden gizlenir.
+                        app._set_scheduler_paused(True)
+                        shown = bool(
+                            app.status_strip.winfo_manager()
+                            and app.status_resume_button.winfo_manager()
+                            and app.status_badge.winfo_manager()
+                        )
+                        app._set_scheduler_paused(False)
+                        hidden = not app.status_strip.winfo_manager() and not app.status_badge.winfo_manager()
+                        if not shown:
+                            result["code"] = 50
+                        elif not hidden:
+                            result["code"] = 51
+                        else:
+                            result["ok"] = True
+                            result["code"] = 0
                 app._shutdown_event.set()
                 app._scheduler_wake_event.set()
                 app.recess_music.stop()
