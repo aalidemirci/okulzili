@@ -513,10 +513,11 @@ fiilen ölü kod) kaldırılması; yönetici oturumu için otomatik kilit süres
 arayüzü", "tamamen çevrimdışı metinden sese anons") için ön değerlendirme.
 PLAN.md bu fazı "ayrı tehdit modeli, yetkilendirme ve lisans incelemesi"
 şartına bağlar; bu bölüm o incelemenin kaydıdır. **Faz 9 ve Faz 10
-uygulandı (28.11.2026). Faz 11'in kodu ve belgeleri yazıldı (28.11.2026;
-çalışma ağacında, henüz commit edilmedi, sürüm yükseltilmedi; gerçek ağda,
-gerçek UAC ve güvenlik duvarı kuralıyla denenmedi — ayrıntı Faz 11
-başlığında). Faz 12 henüz uygulanmadı.**
+uygulandı (28.11.2026). Faz 11 main'e birleştirildi (29.11.2026, #16);
+Faz 9–11 ve harici inceleme düzeltmeleri 0.9.2 sürümünde toplandı
+(06.12.2026). Okul ağına açma gerçek ağda, gerçek UAC ve güvenlik duvarı
+kuralıyla henüz denenmedi — ayrıntı Faz 11 başlığında. Faz 12 henüz
+uygulanmadı.**
 
 **Yöntem:** 250 birim testi (Python 3.12, tamamı geçti, 68 sn). Dört
 denetçi mevcut kodu (ses, zamanlayıcı/durum, arayüz köprüsü/yetki,
@@ -711,7 +712,8 @@ Bilerek YAPILMAYANLAR ve açık kalanlar:
 - README, SECURITY.md, SAHA-KABUL.md ve okulapp.org site metinlerindeki
   "ağa yalnız üç istisnayla çıkar" cümlesi GÜNCELLENMEDİ (11.8); kanonik
   tanım MIMARI.md "Ağ kullanımı" ve CLAUDE.md'dedir. Yayından önce
-  eşitlenmeli.
+  eşitlenmeli. *(Sonradan: depo belgeleri Faz 11'de, site metinleri 0.9.2
+  yayınında eşitlendi — 11.8.)*
 - Paketli (PyInstaller) exe derlenmedi: `build.ps1` zincirindeki
   `--panel-kontrol` adımı ve paket içi varlık yolu (`assets/panel`) ilk
   derlemede doğrulanacak. ~~Linux `.deb` doğrulama betiğine
@@ -912,7 +914,9 @@ yayımlanmaz.
 - Pencerelerin gerçek ekranda görünümü (yalnız gizli pencereyle sınandı);
   panel sayfasının gerçek tarayıcıda görünümü.
 - `--arayuz-kontrol`, PyInstaller / `build.ps1` zinciri ve paketli exe
-  üzerinde `--panel-kontrol` (yalnız kaynaktan koşuldu).
+  üzerinde `--panel-kontrol` (yalnız kaynaktan koşuldu). *Kapandı:
+  0.9.2 derlemesinde build.ps1 zinciri ve paketli exe'nin 11 öz-testi
+  (`--arayuz-kontrol`, `--tepsi-kontrol`, `--panel-kontrol` dahil) geçti.*
 - Python 3.10 / 3.11 ve Linux'ta test koşusu (yalnız Windows + 3.12'de
   koşuldu; CI'da görülecek).
 - Tam test paketinin süresi ~160 sn'den ~350 sn'ye çıktı; nedeni
@@ -984,8 +988,9 @@ yayımlanmaz.
 sistemi (Pardus'ta Tolga yok); panelde tek ortak parola mı, görev etiketli
 ayrı hesaplar mı; durdur/sustur/ertele ilk sürümde sunulsun mu; telefon
 erişimi; süreli açma (gün sonu / 30 gün / süresiz); kendinden imzalı TLS
-(ileri sürüm); Faz 9'un ayrı bir düzeltme sürümü (0.9.2) olarak mı, panelle
-birlikte (0.10.0) mi yayımlanacağı.
+(ileri sürüm). *Faz 9'un ayrı mı, panelle birlikte mi yayımlanacağı kararı
+verildi: Faz 9–11 ve H1–H6 birlikte 0.9.2 olarak yayımlanır (proje sahibi,
+06.12.2026).*
 
 **Faz 11'de uygulanan varsayılan seçimler (proje sahibi onaylamadı;
 değiştirilebilir, kod bu seçimlerle yazıldı):**
@@ -1011,15 +1016,17 @@ değiştirilebilir, kod bu seçimlerle yazıldı):**
 - **Güvenlik duvarı kuralı kendiliğinden yazılmaz/güncellenmez**; her
   değişiklik yöneticiye sorulur ve Windows izin penceresi ister.
 
-Karar hâlâ proje sahibinde: sürüm numarası (0.9.2 mi 0.10.0 mı), yukarıdaki
-ertelenenlerin hangi sürümde ele alınacağı.
+Sürüm numarası kararlaştırıldı: **0.9.2** (proje sahibi, 06.12.2026).
+Karar hâlâ proje sahibinde: yukarıdaki ertelenenlerin hangi sürümde ele
+alınacağı.
 
 ### Harici inceleme (06.12.2026) — H1–H6
 
 Harici bir kod incelemesinin altı bulgusu kod üzerinden bağımsız doğrulandı
 (her biri için ayrıca şüpheci ikinci görüş alındı); doğrulanan her sorun
 önce kırmızı yanan bir `unittest` regresyon testiyle gösterildi, sonra
-düzeltildi. Gömülü `src/pystray/` ve `vendor/` değişmedi.
+düzeltildi. Gömülü `src/pystray/` ve `vendor/` değişmedi. PR #17 ile main'e
+birleştirildi; 0.9.2 sürümüyle yayımlandı.
 
 - [x] **H1 Tepsi.** (a) GTK/AppIndicator arka uçlarında `run_detached` GLib
   döngüsü başlatmıyor, `@mainloop` işleri (simgeyi göster, menü, bildirim,

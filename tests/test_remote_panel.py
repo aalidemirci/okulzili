@@ -3180,9 +3180,11 @@ class LifecycleTests(PanelMixin, unittest.TestCase):
         self.assertEqual(2, self.server.active_connections)
         for client in held:
             client.close()
+        # Kapatılan bağlantıların iş parçacıkları sayacı biraz gecikmeyle
+        # düşürür; o arada gelen istek haklı olarak yine 503 alabilir.
         deadline = time.monotonic() + TIMEOUT
         answer = b""
-        while not answer and time.monotonic() < deadline:
+        while not answer.startswith(b"HTTP/1.0 200 ") and time.monotonic() < deadline:
             answer = self.raw(f"GET /giris HTTP/1.1\r\nHost: {HOST}:{self.port}\r\n\r\n".encode())
         self.assertTrue(answer.startswith(b"HTTP/1.0 200 "))
         self.assertIn("panel_baglanti_reddi", self.log_text())

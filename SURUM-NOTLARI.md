@@ -1,36 +1,14 @@
 # Sürüm Notları
 
-## Yayımlanmamış — Harici inceleme düzeltmeleri (06.12.2026)
+## 0.9.2 — Yerel web paneli, okul ağına açma ve sağlamlaştırma
 
-Harici bir kod incelemesinin altı bulgusu (DEGERLENDIRME-VE-PLAN.md, H1–H6) doğrulandı ve düzeltildi. Sürüm numarası henüz yükseltilmedi. Linux tepsisi ve kurulum doğrulama betikleri bu makinede (Windows) yalnız sahte modüllerle ve sözdizimi denetimiyle sınandı; Pardus'ta gerçek tepsi simgesi henüz denenmedi.
+Bu sürüm 0.9.1'den sonraki dört çalışmayı birlikte taşır: zil bilgisayarından açılan yerel panel (Faz 10), panelin isteğe bağlı olarak okul ağına açılması (Faz 11), üçüncü denetimin düzeltmeleri (Faz 9) ve harici incelemenin düzeltmeleri (H1–H6). Panel varsayılan olarak kapalıdır; 0.9.1'den yükseltmede kapalı kalır. Kurucu güvenlik duvarı kuralı eklemez, kaldırıcı uygulamanın yazdığı kuralı siler.
 
-- **Sistem tepsisi:** tepsi simgesi artık yalnız gerçekten hazır olduğunda "çalışıyor" sayılır; hazır olamayan simge süreci asılı bırakmaz. Pardus/Linux'ta (AppIndicator) simge, menü ve bildirimler için gereken döngü artık işletiliyor.
-- **Pencereyi kapatma (Linux):** çarpı düğmesi artık "Pencere küçültülsün mü?" diye sorar: **Evet** görev çubuğuna küçültür, **Hayır** onayla uygulamayı kapatır. Önceden tepsi simgesi görünmeyen masaüstünde uygulamayı arayüzden kapatmanın yolu yoktu. Windows'ta davranış değişmedi.
-- **`--tepsi-kontrol`:** öz-test simgeyi kapatıp çıkar; kaynaktan çalıştırıldığında süreç artık asılı kalmaz.
-- **Güvenlik duvarı kaydı:** kapı değiştirilip "Kuralı güncelle" denildiğinde, eski kapıdaki kural yüzünden günlüğe erken ve yanlış "kural yazıldı" kaydı düşmesi düzeltildi; kayıt artık kural yeni kapıyla tam eşleşince düşer.
-- **Aynı güne iki planlı sınav:** ders zillerini tümüyle susturan ikinci sınav artık birinci sınavın anonslarını silmiyor; kuralların sırası sonucu değiştirmiyor. Aynı güne düşen başka bir sınavla saatleri (hazırlık anonsundan süre bitimine) çakışan sınav planı kaydedilmez ("Sınav saatleri çakışıyor").
-- **Denetim izi ve olay günlüğü:** saatlik tekrar özeti kaydın nedenini/ayrıntısını koruyor; ağ dinleyicisi hatalarında neden ve dinleyici bilgisi kaybolmuyor; "adres yok", "kapı kullanımda" gibi kodlar ekranda ve dışa aktarımda Türkçe ve tekrarsız; güvenlik duvarı kayıtlarının eylemi ve durumu ile giriş kilidinin türü dışa aktarımda Türkçe; seçili ağ adresi yokken kayıt artık yanıltıcı "soket hatası" yazmıyor.
-- **Olay günlüğünü dışa aktarma:** dışa aktarılan dosyada ağ adreslerinin son bölümü gizlenir (ör. `192.168.1.x`); ekrandaki görünüm değişmedi.
-- **Yedekten geri yükleme:** yedek yalnız ayar ve ses dosyalarını (`sesler/*.wav`) taşır; ses dışı bir dosya (ör. `profiller.json`) içeren hazırlanmış yedek hiç uygulanmaz ve veri dizininde hiçbir şey değişmez.
-- **Kurulum doğrulama betikleri:** Windows ve Linux doğrulama betikleri yerel panel öz-testini (`--panel-kontrol`) de koşar; Linux betiğinde her öz-test 20 saniyeyle sınırlı, asılı kalan öz-test başarısız sayılır.
+> **Saha uyarısı:** okul ağına açma gerçek okul ağında, gerçek Windows izin penceresi ve güvenlik duvarı kuralıyla; Linux tepsi simgesi gerçek Pardus masaüstünde henüz denenmedi (SAHA-KABUL.md). Bu iki özelliği okulda kullanmadan önce SAHA-KABUL.md'deki adımları uygulayın.
 
-## Yayımlanmamış — Zemin sağlamlaştırma (Faz 9)
+### Yerel panel (Faz 10)
 
-27.11.2026 üçüncü denetiminin (DEGERLENDIRME-VE-PLAN.md, U1–U14) düzeltmeleri. Yerel ağ panelinden bağımsızdır; sürüm numarası henüz yükseltilmedi.
-
-- **Erteleme sınırı:** bir zil en çok üç kez ve toplamda en çok 30 dakika ertelenebilir, kendi gününün dışına ertelenemez; sınır aşılınca gerekçesi gösterilir. Önceden art arda ertelemeyle zil ertesi güne kayabiliyor ya da sessizce kaybolabiliyordu.
-- **Uzun yayın sonrası ziller:** elle yayın ya da anons sürerken bekleyen ziller yayın bitince topluca çalmaz; yalnız en son zil (bekleyenler arasında tören varsa tören) çalar. On dakikadan uzun bekleyen zil geç çalınmaz, uyarıyla kaydedilir. Yayın zil saatinden bir saniye önce başlasa da zil artık "kaçırıldı" sayılmaz.
-- **Ses dosyaları:** 24 bit gibi 16 bit olmayan WAV dosyaları içe aktarılırken 16 bite çevrilir; ses düzeyi %100 değilken bu tür dosyalar artık yedek bip yerine kendi sesiyle çalar. İçe aktarmada süre sınırı 15 dakikadır (teneffüs müziğinde 60 dakika); veri dizininde duran daha uzun kayıtlar çalmaya devam eder.
-- **Sesi durdurma:** çalma başlarken gelen durdurma isteği kaybolmaz; bayat bir durdurma sonradan başlayan zili kesmez.
-- **"Bugün zil çalma" ve "Zilleri duraklat":** pencere ile tepsiden aynı anda verilen aynı yöndeki iki istek birbirini geri almaz.
-- **Giriş sınırı:** hatalı PIN beklemesi eşzamanlı denemelerde de uygulanır; başka bir pencerenin sayacı silinmez; sistem saati geri alınınca bekleme uzamaz.
-- **Ayar kaydı:** eşzamanlı kayıtlar sıraya girer; Windows'ta dosya kilitliyken çıkan hata artık anlaşılır bir kayıt hatası olarak gösterilir.
-- **Açılış:** giriş penceresi beklenirken arka plan işlerinin arayüze bıraktığı işler kaybolmaz. Teneffüs müziği başlatılamazsa artık uyarı verilir. Yinelenen aynı uyarı panelde tek satırda sayaçla toplanır.
-- **Çevrimdışı denetimi:** test artık alt paketleri ve sunucu modüllerini de tarar; `.deb` üreticisi alt paketleri pakete alır.
-
-### Yayımlanmamış — Hizmet katmanı ve yerel panel (Faz 10)
-
-Sürüm numarası henüz yükseltilmedi. Yerel ağa açma aşağıdaki Faz 11 bölümündedir; metinden sese anons (Faz 12) yoktur.
+Yerel ağa açma aşağıdaki Faz 11 bölümündedir; metinden sese anons (Faz 12) yoktur.
 
 - **Yerel panel (varsayılan kapalı):** zil bilgisayarının kendi tarayıcısından (`http://127.0.0.1:8765`) zil çalma, kayıtlı anons, sesi durdurma, "Bugün zil çalma" ve sonraki zili 5 dk erteleme. **Varsayılan olarak yalnız zil bilgisayarının kendisinden açılır**; okul ağına açma ayrı bir ayardır (aşağıda, Faz 11). Yönetici **Yönetim → Yerel panel** bölümünden açar; kapalıyken uygulama hiçbir bağlantı kabul etmez. Panel açıkken üst çubukta **Yerel panel AÇIK** rozeti ve Sistem kontrolü'nde "Yerel panel" satırı görünür.
 - **Ayrı panel parolası:** panel yerel PIN'i kabul etmez; en az 10 karakterlik, yalnız rakam olmayan, kolay tahmin edilmeyen (okul adı, yaygın sözcük ve `p@ssw0rd` gibi yazımı, klavye/sayı dizisi içermeyen) ayrı bir parola ister ("Öner" düğmesiyle üretilebilir). Hatalı denemelerde bekleme süresi 5 dakikaya kadar uzar; art arda sekizinci hatada ve 24 saatte yirminci hatada pencerede kritik uyarı çıkar (yirminciden sonra her hatalı deneme o adresin girişlerini 5 dakika kilitler), yönetici beklemeyi "Giriş kilidini sıfırla" ile kaldırabilir. Parola değiştirilirken doğrulanmakta olan giriş oturum alamaz. Yerel PIN girişinin sayacı bundan etkilenmez.
@@ -40,9 +18,9 @@ Sürüm numarası henüz yükseltilmedi. Yerel ağa açma aşağıdaki Faz 11 b�
 - **Ağ kullanımı beyanı:** MIMARI.md'de giden (MEB ses indirme, SNTP, sürüm denetimi) ve gelen (yerel panel) bağlantılar tek "Ağ kullanımı" bölümünde tanımlandı.
 - **Paketleme:** yeni `--panel-kontrol` öz-testi Windows derleme zincirinde paketli exe üzerinde koşar.
 
-### Yayımlanmamış — Yerel ağa açma (Faz 11)
+### Okul ağına açma (Faz 11)
 
-Sürüm numarası henüz yükseltilmedi. Bu bölümdeki ağ davranışı otomatik testlerle yalnız bu bilgisayar üzerinde (127.0.0.1, enjekte adreslerle) sınandı; gerçek okul ağında, gerçek Windows izin penceresiyle ve gerçek güvenlik duvarı kuralıyla **henüz denenmedi** (SAHA-KABUL.md "Yerel ağ paneli"). Paketli exe derlenmedi.
+Bu bölümdeki ağ davranışı otomatik testlerle yalnız bu bilgisayar üzerinde (127.0.0.1, enjekte adreslerle) sınandı; gerçek okul ağında, gerçek Windows izin penceresiyle ve gerçek güvenlik duvarı kuralıyla **henüz denenmedi** (SAHA-KABUL.md "Yerel ağ paneli"). Paketli Windows exe'nin öz-testleri (`--panel-kontrol` dahil) geçti.
 
 - **Panel isteğe bağlı olarak okul ağına açılabilir.** **Yönetim → Yerel panel**de üç erişim kapsamı vardır: **Yalnız bu bilgisayar** (varsayılan, öncekiyle aynı) · **Yalnız listedeki adresler** · **Yerel ağdaki tüm cihazlar**. Adres sınırlaması isteğe bağlıdır ve parolanın yerine geçmez. İzin listesine tek adres (`192.168.1.25`) ya da alt ağ (`192.168.1.0/24`) yazılır; en çok 64 satır. Liste yalnız **Yalnız listedeki adresler** seçiliyken uygulanır; **Yerel ağdaki tüm cihazlar**da liste kutusu kapalıdır ve bunu yazar. `192.168.1.25/24` gibi tek adres + alt ağ karışımı sessizce 256 adrese genişletilmez, düzeltilmesi istenir.
 - **Yalnız okul içi adresler.** Okul içi adresler (10.x.x.x, 172.16–31.x.x, 192.168.x.x) dışından gelen bağlantı her kapsamda reddedilir; bunu kapatan ayar yoktur. (Yine de modemde port yönlendirme yapmayın: yönlendiren bazı cihazlar bağlantıyı okul içinden geliyormuş gibi gösterir.) Panel bütün ağ arayüzlerinde değil, yalnız yöneticinin seçtiği tek adreste dinler. Seçili adres kaybolursa (kablo çekildi, Wi-Fi koptu, adres değişti) ağ paneli kapanır, zil bilgisayarındaki panel sürer, kritik uyarı çıkar ve adres geri gelince kendiliğinden yeniden açılır.
@@ -56,6 +34,34 @@ Sürüm numarası henüz yükseltilmedi. Bu bölümdeki ağ davranışı otomati
 - **Yeni komut satırı bayrakları:** `--guvenlik-duvari-kur <kapı>` ve `--guvenlik-duvari-kaldir` (arayüz bunları yönetici izniyle kendisi çalıştırır). `--panel-kontrol` öz-testi ağ kipinin kabul kararını da sınar.
 - **Bu çalışmada olmayanlar (bilinçli):** TLS, kişiye özel panel hesabı (tek ortak parola sürer), telefon için ayrı tasarım, süreli (kendiliğinden kapanan) açma, metinden sese anons.
 - **Bilinen eksikler:** "Zilleri duraklat" durumu yayın kapısına dâhil değildir; denetim izi boyutla sınırlıdır (belirli bir gün sayısı garanti edilmez); Windows'un kendi uyarı penceresinin program adına yazdığı kurallar uygulama tarafından algılanmaz (SORUN-GIDERME.md'de elle silme yolu); "kural varken Windows uyarı penceresi çıkmaz" ve "kablo çekilince adres tablodan düşer" varsayımları gerçek bilgisayarda henüz doğrulanmadı.
+
+### Zemin sağlamlaştırma (Faz 9)
+
+27.11.2026 üçüncü denetiminin (DEGERLENDIRME-VE-PLAN.md, U1–U14) düzeltmeleri. Yerel ağ panelinden bağımsızdır.
+
+- **Erteleme sınırı:** bir zil en çok üç kez ve toplamda en çok 30 dakika ertelenebilir, kendi gününün dışına ertelenemez; sınır aşılınca gerekçesi gösterilir. Önceden art arda ertelemeyle zil ertesi güne kayabiliyor ya da sessizce kaybolabiliyordu.
+- **Uzun yayın sonrası ziller:** elle yayın ya da anons sürerken bekleyen ziller yayın bitince topluca çalmaz; yalnız en son zil (bekleyenler arasında tören varsa tören) çalar. On dakikadan uzun bekleyen zil geç çalınmaz, uyarıyla kaydedilir. Yayın zil saatinden bir saniye önce başlasa da zil artık "kaçırıldı" sayılmaz.
+- **Ses dosyaları:** 24 bit gibi 16 bit olmayan WAV dosyaları içe aktarılırken 16 bite çevrilir; ses düzeyi %100 değilken bu tür dosyalar artık yedek bip yerine kendi sesiyle çalar. İçe aktarmada süre sınırı 15 dakikadır (teneffüs müziğinde 60 dakika); veri dizininde duran daha uzun kayıtlar çalmaya devam eder.
+- **Sesi durdurma:** çalma başlarken gelen durdurma isteği kaybolmaz; bayat bir durdurma sonradan başlayan zili kesmez.
+- **"Bugün zil çalma" ve "Zilleri duraklat":** pencere ile tepsiden aynı anda verilen aynı yöndeki iki istek birbirini geri almaz.
+- **Giriş sınırı:** hatalı PIN beklemesi eşzamanlı denemelerde de uygulanır; başka bir pencerenin sayacı silinmez; sistem saati geri alınınca bekleme uzamaz.
+- **Ayar kaydı:** eşzamanlı kayıtlar sıraya girer; Windows'ta dosya kilitliyken çıkan hata artık anlaşılır bir kayıt hatası olarak gösterilir.
+- **Açılış:** giriş penceresi beklenirken arka plan işlerinin arayüze bıraktığı işler kaybolmaz. Teneffüs müziği başlatılamazsa artık uyarı verilir. Yinelenen aynı uyarı panelde tek satırda sayaçla toplanır.
+- **Çevrimdışı denetimi:** test artık alt paketleri ve sunucu modüllerini de tarar; `.deb` üreticisi alt paketleri pakete alır.
+
+### Harici inceleme düzeltmeleri (H1–H6)
+
+Harici bir kod incelemesinin altı bulgusu (DEGERLENDIRME-VE-PLAN.md, H1–H6) doğrulandı ve düzeltildi. Linux tepsisi ve kurulum doğrulama betikleri bu makinede (Windows) yalnız sahte modüllerle ve sözdizimi denetimiyle sınandı; Pardus'ta gerçek tepsi simgesi henüz denenmedi.
+
+- **Sistem tepsisi:** tepsi simgesi artık yalnız gerçekten hazır olduğunda "çalışıyor" sayılır; hazır olamayan simge süreci asılı bırakmaz. Pardus/Linux'ta (AppIndicator) simge, menü ve bildirimler için gereken döngü artık işletiliyor.
+- **Pencereyi kapatma (Linux):** çarpı düğmesi artık "Pencere küçültülsün mü?" diye sorar: **Evet** görev çubuğuna küçültür, **Hayır** onayla uygulamayı kapatır. Önceden tepsi simgesi görünmeyen masaüstünde uygulamayı arayüzden kapatmanın yolu yoktu. Windows'ta davranış değişmedi.
+- **`--tepsi-kontrol`:** öz-test simgeyi kapatıp çıkar; kaynaktan çalıştırıldığında süreç artık asılı kalmaz.
+- **Güvenlik duvarı kaydı:** kapı değiştirilip "Kuralı güncelle" denildiğinde, eski kapıdaki kural yüzünden günlüğe erken ve yanlış "kural yazıldı" kaydı düşmesi düzeltildi; kayıt artık kural yeni kapıyla tam eşleşince düşer.
+- **Aynı güne iki planlı sınav:** ders zillerini tümüyle susturan ikinci sınav artık birinci sınavın anonslarını silmiyor; kuralların sırası sonucu değiştirmiyor. Aynı güne düşen başka bir sınavla saatleri (hazırlık anonsundan süre bitimine) çakışan sınav planı kaydedilmez ("Sınav saatleri çakışıyor").
+- **Denetim izi ve olay günlüğü:** saatlik tekrar özeti kaydın nedenini/ayrıntısını koruyor; ağ dinleyicisi hatalarında neden ve dinleyici bilgisi kaybolmuyor; "adres yok", "kapı kullanımda" gibi kodlar ekranda ve dışa aktarımda Türkçe ve tekrarsız; güvenlik duvarı kayıtlarının eylemi ve durumu ile giriş kilidinin türü dışa aktarımda Türkçe; seçili ağ adresi yokken kayıt artık yanıltıcı "soket hatası" yazmıyor.
+- **Olay günlüğünü dışa aktarma:** dışa aktarılan dosyada ağ adreslerinin son bölümü gizlenir (ör. `192.168.1.x`); ekrandaki görünüm değişmedi.
+- **Yedekten geri yükleme:** yedek yalnız ayar ve ses dosyalarını (`sesler/*.wav`) taşır; ses dışı bir dosya (ör. `profiller.json`) içeren hazırlanmış yedek hiç uygulanmaz ve veri dizininde hiçbir şey değişmez.
+- **Kurulum doğrulama betikleri:** Windows ve Linux doğrulama betikleri yerel panel öz-testini (`--panel-kontrol`) de koşar; Linux betiğinde her öz-test 20 saniyeyle sınırlı, asılı kalan öz-test başarısız sayılır.
 
 ## 0.9.1 — Yeni sınav anonsu sesi ve görev çubuğu simgesi
 
