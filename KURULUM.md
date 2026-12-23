@@ -6,8 +6,8 @@ Bu kılavuz teknik olmayan okul personeli için hazırlanmıştır. Kuruluma ba�
 
 1. Size verilen `OkulZili-Kurulum-0.9.3.exe` dosyasını USB bellekten bilgisayara kopyalayın. Kurulumu, zil bilgisayarında **günlük kullanılan hesapta** oturum açmışken başlatın; UAC penceresine başka bir yönetici hesabının bilgileri girilse de otomatik başlatma görevi kurulumu başlatan hesaba yazılır.
 2. Dosyaya çift tıklayın. Windows koruma uyarısı gösterirse dosyanın okul yönetiminin teslim ettiği kopya olduğunu ve yanında verilen `SHA256SUMS-<sürüm>.txt` (ör. `SHA256SUMS-0.9.3.txt`) dosyasındaki değerle eşleştiğini doğrulayın. Sonra **Ek bilgi → Yine de çalıştır** yolunu kullanın. Paket kod imzalı değildir; bu nedenle SmartScreen uyarısı beklenir.
-3. Kurulum dilinde Türkçeyi seçin ve **İleri** düğmelerini izleyin.
-4. “Oturum açıldığında Okul Zili'ni başlat” görevinin seçili olduğundan emin olun.
+3. Kurulum Türkçedir; **İleri** düğmelerini izleyin.
+4. “Kullanıcı oturum açtığında Okul Zili'ni başlat” görevinin seçili olduğundan emin olun.
 5. **Kur** düğmesine basın. Kurulum internet bağlantısı istemez.
 6. Kurulum sonundaki **Okul Zili'ni çalıştır** seçeneğini işaretli bırakın.
 7. İlk açılışta yönetici PIN'ini oluşturun ve bu PIN'i okulun güvenli kayıt yöntemine göre saklayın.

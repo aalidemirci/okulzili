@@ -5,12 +5,14 @@
 1. Bilgisayar, USB ses kartı ve amplifikatörün açık olduğunu kontrol edin.
 2. Okul Zili penceresinde **Sistem kontrolü** sayfasını açın.
 3. Kırmızı **KRİTİK** satır varsa sorunu gidermeden sisteme güvenmeyin. **Otomatik başlatma** satırı uyarı veriyorsa bilgisayar yeniden başladığında zil kendiliğinden açılmaz; yönetici profiliyle **Otomatik başlatmayı onar** düğmesine basın.
-4. **Sonraki zil** alanındaki saati günlük ders çizelgesiyle karşılaştırın.
+4. **Genel durum** sayfasındaki **Sonraki zil** ve **Bugünün zilleri** listesini günlük ders çizelgesiyle karşılaştırın.
 5. Gün tören günü ise ertesi/güncel tören dosyalarının hazır olduğuna bakın.
 
 ## Gün içinde
 
 - Normal durumda uygulama açık ya da küçültülmüş bırakılır.
+- **Genel durum** o anki dersi ya da teneffüsü, bitmesine kaç dakika kaldığını, günün akışını ve bugünün bütün zillerini gösterir. Listede **Çaldı** ve **Çalmadı** bu açılıştan sonra görülen sonuçlardır; uygulama açılmadan önceki ziller **Geçti** diye yazar.
+- Sayfalar arasında **Ctrl+1 … Ctrl+8** ile de geçilir.
 - Pencerenin kapatma düğmesi uygulamayı sonlandırmaz. Windows'ta pencereyi sistem tepsisine gizler; tepsi simgesine çift tıklayarak yeniden açabilirsiniz. Pardus/Linux'ta (ve tepsi simgesi kullanılamadığında) "Pencere küçültülsün mü?" diye sorar: **Evet** görev çubuğuna küçültür, **Hayır** onayınızla uygulamayı tamamen kapatır.
 - Tepsi simgesi mavi ise sistem etkin, gri ise ziller duraklatılmış, kırmızı ise kritik uyarı vardır.
 - Hemen zil gerekirse **Genel durum → Hızlı eylemler** bölümündeki **Öğrenci zilini çal**, **Öğretmen zilini çal** veya **Teneffüs zilini çal** düğmesini kullanın.
@@ -20,7 +22,7 @@
 - Yaklaşan tek bir olay gecikecekse **Sonraki zili 5 dk ertele** komutunu kullanın. Yeni saat ekranda ve tepside görünür; erteleme uygulama yeniden başlasa da korunur. Bir zil en çok üç kez ve toplamda en çok 30 dakika ertelenebilir; sınır dolunca uygulama nedenini bildirir.
 - Günün kalanında hiç zil çalmaması gerekiyorsa **Bugün zil çalma** komutunu kullanın. Bu durumda zamanı gelen olaylar “sessize alma nedeniyle çalınmadı” olarak günlüğe kaydedilir. Aynı komutla sessize alma kaldırılabilir.
 - Kırmızı uyarı açılırsa metni not alın; ses dosyası bozuksa sistem yedek bip çalmış olabilir.
-- Genel durum panelindeki **Uyarılar ve öneriler** kutusu "UYARI" satırı gösteriyorsa bir zil kaçırılmış, bekletilmiş, sessize alınmış ya da duraklatma sırasında atlanmış demektir; satırdaki saat ve zil adını günlük ders çizelgesiyle karşılaştırın. Durumu gördükten sonra **Uyarıları onayla** ile kutuyu temizleyin.
+- Genel durumun sağ üstündeki durum kartı uyarı gösteriyorsa bir zil kaçırılmış, bekletilmiş, sessize alınmış ya da duraklatma sırasında atlanmış demektir; satırdaki saat ve zil adını günlük ders çizelgesiyle karşılaştırın. Durumu gördükten sonra **Uyarıları onayla** ile kutuyu temizleyin.
 - Zilleri duraklattığınız sürede vadesi gelen ziller çalmaz ve sürdürünce topluca çalmaz; her biri "duraklatıldığı için çalınmadı" notuyla panelde ve günlükte görünür.
 - Uzun bir yayın sürerken saati gelen zil hemen kaçırılmış sayılmaz, yayının bitmesi beklenir. Programdaki uzun kayıtlardan (İstiklâl Marşı, 10 Kasım akışı) sonra bekleyen ziller sırayla çalar. Elle başlatılan yayın ya da anons (AFAD ikazı, elle başlatılan tören) bitince bekleyen ziller topluca çalmaz: yalnız en son zil çalar, bekleyenler arasında tören varsa tören. On dakikadan uzun bekleyen zil geç çalınmaz, "yayın sürdüğü için çalınmadı" uyarısıyla kaydedilir.
 - Bilgisayarın başından ayrılırken üst çubuktaki **Kilitle** düğmesine basın: ziller çalmaya devam eder, yönetim işlevleri yeniden PIN ister. Kilitliyken aynı yerde **Giriş** düğmesi görünür; geri dönünce onunla açın.
@@ -33,7 +35,7 @@
 4. Cumartesi gibi bir telafi gününde **Telafi günü** türünü seçin ve uygulanacak hafta gününü belirtin.
 5. Kaydettikten sonra **Sistem kontrolü** sayfasını yenileyin.
 
-Resmî tatiller ve ara tatiller **Akademik takvim** sayfasından gelir. Takvim tanımlı değilse ders zilleri tatillerde de çalar; o sayfadaki **MEB takvim şablonunu yükle** düğmesi ders yılının şablonunu düzenleme penceresinde açar, tarihleri denetleyip kaydedin. Ders yılı bitince Sistem kontrolü yeni yılın takvimini girmenizi hatırlatır; girilmezse yeni dönemde ders zilleri çalmaz.
+Resmî tatiller ve ara tatiller **Akademik takvim** sayfasından gelir. Sayfadaki yıl takviminde bir güne tıklayınca o gün ne çalacağı yazar. Ramazan ve Kurban Bayramı tarihlerini her yıl girin: girilmezse bayramda ders zilleri çalar, **Sistem kontrolü** bunu uyarır. Takvim tanımlı değilse ders zilleri tatillerde de çalar; o sayfadaki **MEB takvim şablonunu yükle** düğmesi ders yılının şablonunu düzenleme penceresinde açar, tarihleri denetleyip kaydedin. Ders yılı bitince Sistem kontrolü yeni yılın takvimini girmenizi hatırlatır; girilmezse yeni dönemde ders zilleri çalmaz.
 
 ## Program zili düzenleme
 
@@ -99,7 +101,7 @@ Okul Zili haftada en çok bir kez, internet varsa, `okulapp.org`'dan yalnız en 
 
 ## Yerel panel
 
-Yerel panel, tarayıcıda açılan küçük bir kontrol sayfasıdır: öğrenci/öğretmen/teneffüs/blok geçiş zili ve kayıtlı anonsu çalar, sesi durdurur, **Bugün zil çalma**yı açıp kapatır ve sonraki zili 5 dakika erteler. Sayfada okul adı, zil bilgisayarının saati, sonraki zil ve o an çalan yayın görünür.
+Yerel panel, tarayıcıda açılan küçük bir kontrol sayfasıdır: öğrenci/öğretmen/teneffüs/blok geçiş zili ve kayıtlı anonsu çalar, sesi durdurur, bugünü sessize alır (**Bugün zil çalma** ile aynı) ve sonraki zili 5 dakika erteler. Sayfada okul adı, zil bilgisayarının saati, sonraki zil ve o an çalan yayın görünür.
 
 - Panel varsayılan olarak **kapalıdır**; kapalıyken uygulama hiçbir bağlantı kabul etmez.
 - Açıldığında varsayılan olarak **yalnız zil bilgisayarının kendi tarayıcısından** açılır (`http://127.0.0.1:8765`). Okul ağındaki başka bir bilgisayardan kullanmak isterseniz aşağıdaki **Yerel ağ paneli** bölümündeki adımları izleyin; bu ayrı bir karardır ve ayrı bir onay ister.
@@ -254,7 +256,7 @@ Panel adresi: `http://____.____.____.____:________`  (başında `http://` olmal�
 
 - **Zil çal:** öğrenci, öğretmen, teneffüs, blok geçiş zili ya da kayıtlı anons.
 - **Sesi durdur:** çalan olağan zili keser.
-- **Bugün zil çalma: AÇ / KALDIR:** günün kalan zillerini susturur ya da yeniden açar. **KALDIR** yalnız sessize almayı panelden açtıysanız çalışır; zil bilgisayarından açıldıysa oradan kaldırılır.
+- **Bugünü sessize al / Sessize almayı kaldır:** günün kalan zillerini susturur ya da yeniden açar; yalnız o an işe yarayan düğme görünür. **Sessize almayı kaldır** yalnız sessize almayı panelden açtıysanız çalışır; zil bilgisayarından açıldıysa oradan kaldırılır.
 - **Sonraki zili 5 dk ertele.**
 
 **Yapamayacaklarınız (zil bilgisayarından yapılır)**

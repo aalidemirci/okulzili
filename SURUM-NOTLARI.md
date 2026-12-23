@@ -1,5 +1,40 @@
 # Sürüm Notları
 
+## Yayımlanmamış değişiklikler — Yeni arayüz ve genel denetim
+
+Ayar dosyalarının biçimi değişmedi; 0.9.3'ten geçişte ayarlar, programlar ve günlükler korunur. Sürüm numarası yayın hazırlığında yükseltilecektir.
+
+### Arayüz
+
+- **Genel durum:** o an hangi derste ya da teneffüste olunduğu ve bitmesine kaç dakika kaldığı, bugünün akışını gösteren zaman şeridi ve bugünün bütün zilleri (çaldı, çalmadı, sıradaki, ertelendi) tek sayfadadır. Uygulama açılmadan önceki bir zil "Çaldı" diye değil "Geçti" diye gösterilir.
+- **Ders zilleri:** haftanın günleri üstte sekmedir; ders akışı formu ile sonuç tablosu yan yanadır. Kaydedilmemiş değişiklik "Önizleme · kaydedilmedi" diye işaretlenir.
+- **Akademik takvim:** bütün ders yılı renkli bir yıl takvimidir; bir güne tıklayınca o gün ne çalacağı yazar.
+- **Tatil ve törenler** listesinde her kaydın bugüne göre konumu (Geçti, Sürüyor, 7 gün sonra) görünür.
+- **Pencereler** aynı görünüme geçti: Enter kaydeder, Esc kapatır, imleç ilk alanda açılır, düğmeler küçük ekranda da görünür kalır. Kayıt başarısız olursa pencere kapanmaz, yazdıklarınız kaybolmaz.
+- **Dar pencere:** 900×640'ta da düğme yazıları kesilmez; saat, rozetler ve ikinci derecedeki alanlar yer açar.
+- **Klavye:** Ctrl+1 … Ctrl+8 sayfalar arasında geçer.
+- **Yerel panel sayfası** yenilendi: durum kartı, her zaman erişilen "Sesi durdur", yalnız o an işe yarayan "Bugünü sessize al" ya da "Sessize almayı kaldır" düğmesi. Oturum süresi dolunca neden giriş istendiği yazar.
+
+### Düzeltilen hatalar
+
+- **Linux'ta program çökebiliyordu:** arayüz kitaplığı her açılışta yazı tipi dosyalarının üzerine yazıyordu. Okul Zili tepside çalışırken simgesine yeniden tıklamak, çalışan programı "Bus error" ile kapatabiliyordu. Dosyalar artık yalnız değişmişse ve tek adımda yenilenir.
+- **Saat yazımı:** "08.20" yazınca 08:00 sayılıyor, zil 20 dakika erken çalıyordu. "8:20", "08:20" ve "08.20" artık aynı saattir; anlaşılmayan yazım reddedilir.
+- **Saat geri alınınca zil kaybı:** bilgisayarın saati yanlışlıkla ileri gidip düzelince, o arada "tamamlandı" sayılan ziller o gün çalmıyordu; artık yeniden sıraya girer.
+- **Ders saatini elle düzeltme:** bir dersin öğrenci zili ya da bitişi silinmişse tablo sonraki dersin zilini gösteriyor, düzeltme yanlış dersi değiştiriyordu.
+- **Hafta içi sıfırlama** cumartesi ve pazar programını da siliyordu.
+- **Linux ses çıkışı:** ses sunucusuna bağlanamayan oynatıcı yerine sıradaki denenir; ses kartı yokken açılan sahte çıkış (`auto_null`) artık "çalışıyor" sayılmaz.
+- **Silinen ayar dosyası:** `ayarlar.json` yoksa ama yedeği duruyorsa okulun programı yedekten geri gelir; eskiden boş kurulum açılırdı.
+- **PIN:** diske yazılamayan yeni PIN o oturumda geçerli görünüyor, yeniden başlatınca çalışmıyordu; artık eski PIN geçerli kalır ve hata gösterilir.
+- **Yedek:** geri yüklenemeyecek kadar büyük yedek baştan oluşturulmaz; bozuk yedek anlaşılır hata verir.
+- **Bozuk ses dosyası** sistem denetimini düşürebiliyordu; artık yalnız o dosya "bozuk" görünür.
+- **Teneffüs müziği:** eski tarihli bir dosyayla değiştirilen parçanın yerine önceki müzik çalıyordu; panel ayrıca müziği "çalan ses" olarak göstermiyordu.
+- **Panel güvenliği:** giriş doğrulanırken parola değişirse o adres "tanınan" sayılmaz. Panelden reddedilen istek üç saniye beklemeden yinelenebilir.
+- **Denetim izi:** disk doluyken yazılamayan yineleme özeti kaybolmaz.
+- **Sistem kontrolü** Ramazan ya da Kurban Bayramı tarihi girilmemişse uyarır: girilmezse bayramda ders zilleri çalar.
+- **Linux paketi** `python3-pil.imagetk` bağımlılığını da ister (eksikse pencere açılmıyordu); `build-deb.sh` otomatik başlatma dosyasını doğru adla kurar.
+
+> **Saha notu:** yeni görünüm bu ortamda sanal ekranla (açık ve koyu tema; %100, %125 ve %150 ölçek) denetlendi. Gerçek Windows ve Pardus masaüstünde, gerçek ses kartıyla henüz denenmedi.
+
 ## 0.9.3 — Kalıcı durum şeridi ve arayüz iyileştirmesi
 
 Bu sürüm yalnız masaüstü arayüzünü ve yerel panelin görünümünü değiştirir; zil zamanlaması, ayar dosyaları ve panelin güvenlik kuralları 0.9.2 ile aynıdır. 0.9.2'den yükseltmede ayarlar, programlar ve günlükler korunur.
