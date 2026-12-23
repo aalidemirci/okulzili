@@ -4,6 +4,7 @@ import dataclasses
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import tempfile
 import threading
 import time
@@ -896,6 +897,76 @@ class PlaybackGenerationTests(unittest.TestCase):
         self.assertFalse(any(item.used_fallback for item in played))
         # Kilidi alan her oynatma arka uca tam bir kez ulaşır.
         self.assertEqual(backend.interrupted + backend.completed, len(played))
+
+
+class LinuxPlayerFallbackTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "zil.wav"
+        write_wave(self.path)
+        self.backend = PlatformAudioBackend()
+        self.backend.system = "linux"
+        self.tried: list[str] = []
+        for patcher in (
+            mock.patch.object(self.backend, "is_device_available", return_value=True),
+            mock.patch("okul_zili.audio.shutil.which", side_effect=lambda name: f"/usr/bin/{name}"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _play(self, failing: dict[str, Exception]) -> None:
+        def run(player: str, _path: Path, _device: str) -> None:
+            self.tried.append(player)
+            if player in failing:
+                raise failing[player]
+
+        with mock.patch.object(self.backend, "_run_linux_player", side_effect=run):
+            self.backend.play_file(self.path, "varsayilan")
+
+    def test_next_player_is_tried_when_the_first_cannot_connect(self) -> None:
+        self._play({"paplay": AudioError("bağlantı reddedildi")})
+        self.assertEqual(["paplay", "pw-play"], self.tried)
+
+    def test_error_names_every_player(self) -> None:
+        failing = {name: AudioError("yok") for name in PlatformAudioBackend.LINUX_PLAYERS}
+        with self.assertRaises(AudioError) as caught:
+            self._play(failing)
+        for name in PlatformAudioBackend.LINUX_PLAYERS:
+            self.assertIn(name, str(caught.exception))
+
+    def test_user_stop_does_not_start_another_player(self) -> None:
+        with self.assertRaises(PlaybackStopped):
+            self._play({"paplay": PlaybackStopped("durduruldu")})
+        self.assertEqual(["paplay"], self.tried)
+
+    def test_sound_cut_in_the_middle_is_not_played_twice(self) -> None:
+        with mock.patch.object(PlatformAudioBackend, "PLAYER_RETRY_SECONDS", -1.0), self.assertRaises(AudioError):
+            self._play({"paplay": AudioError("koptu")})
+        self.assertEqual(["paplay"], self.tried)
+
+    def test_dummy_output_is_not_a_sound_device(self) -> None:
+        # Ses kartı yokken PulseAudio/PipeWire "auto_null" açar: hiçbir şey duyulmaz.
+        def devices(output: str) -> tuple[str, ...]:
+            result = subprocess.CompletedProcess([], 0, stdout=output, stderr="")
+            with mock.patch("okul_zili.audio.subprocess.run", return_value=result):
+                return PlatformAudioBackend._linux_devices()
+
+        self.assertEqual((), devices("0\tauto_null\tmodule-null-sink.c\ts16le\n"))
+        self.assertEqual(("hoparlor",), devices("0\tauto_null\tx\n1\thoparlor\tx\n"))
+
+
+class CorruptWaveTests(unittest.TestCase):
+    def test_chunk_running_past_the_file_is_reported_not_raised(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "bozuk.wav"
+            write_wave(path)
+            with mock.patch("okul_zili.audio.wave.open", side_effect=RuntimeError):
+                with self.assertRaises(wave.Error):
+                    inspect_wave(path)
+                valid, message = validate_wave(path)
+            self.assertFalse(valid)
+            self.assertTrue(message)
 
 
 if __name__ == "__main__":

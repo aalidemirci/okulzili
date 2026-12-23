@@ -11,10 +11,9 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox
 from typing import Callable
 
-import customtkinter as ctk
 
 from .academic_defaults import academic_calendar_template
 from .auth import AuthRepository, LoginThrottle, ROLE_LABELS
@@ -35,10 +34,12 @@ from .domain import (
     SchoolConfig,
     SessionSchedule,
     exam_window_conflicts,
+    parse_clock,
     shift_time,
     sort_specs,
 )
 from .exams import exam_events
+from .icons import icon
 from .panel_control import (
     ALLOWLIST_HINT,
     ALLOWLIST_IGNORED_NOTICE,
@@ -57,6 +58,7 @@ from .panel_control import (
     risk_notice,
 )
 from .sound_catalog import SOUND_BY_ID, SOUND_DEFINITIONS
+from .toolkit import ctk
 from .ui_theme import (
     ACCENT,
     ACCENT_HOVER,
@@ -78,8 +80,13 @@ from .ui_theme import (
     SURFACE_ALT,
     WARNING_BG,
     WARNING_TEXT,
+    display_font,
+    mono_font,
     resolve,
+    ui_font,
+    use_ui_font_by_default,
 )
+from .widgets import DataTable, scaling_of
 
 
 WEEKDAYS = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
@@ -130,6 +137,14 @@ def _parse_turkish_date(text: str) -> date:
 
 
 
+def _parse_whole_number(label: str, text: str) -> int:
+    """Dakika/saniye alanı; hata iletisi hangi alanın yanlış olduğunu söyler."""
+    try:
+        return int(text.strip())
+    except ValueError:
+        raise ValueError(f"{label}: yalnız tam sayı yazın.") from None
+
+
 RULE_LABELS = {
     ExceptionKind.HOLIDAY: "Tatil / zil yok",
     ExceptionKind.MAKEUP: "Telafi günü",
@@ -163,17 +178,26 @@ def _dialog_card(window: ctk.CTkToplevel, width: int, height: int) -> ctk.CTkFra
 
 
 def _dialog_title(card: ctk.CTkFrame, title: str, description: str = "") -> None:
-    ctk.CTkLabel(card, text=title, anchor="w", text_color=INK, font=ctk.CTkFont("Segoe UI Variable Display", 22, "bold")).pack(fill="x", padx=26, pady=(24, 2))
+    ctk.CTkLabel(card, text=title, anchor="w", text_color=INK, font=display_font(22)).pack(fill="x", padx=26, pady=(24, 2))
     if description:
-        ctk.CTkLabel(card, text=description, anchor="w", justify="left", wraplength=520, text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12)).pack(fill="x", padx=26, pady=(0, 18))
+        ctk.CTkLabel(card, text=description, anchor="w", justify="left", wraplength=520, text_color=MUTED, font=ui_font(12)).pack(fill="x", padx=26, pady=(0, 18))
+
+
+class _PrimaryButton(ctk.CTkButton):
+    """Devre dışıyken dolgusu da solan ana düğme; CTk yalnız yazıyı soldurur."""
+
+    def configure(self, require_redraw: bool = False, **kwargs: object) -> None:
+        if "state" in kwargs and "fg_color" not in kwargs:
+            kwargs["fg_color"] = HOVER if kwargs["state"] == "disabled" else ACCENT
+        super().configure(require_redraw=require_redraw, **kwargs)
 
 
 def _primary_button(parent: tk.Misc, text: str, command: Callable[[], None], width: int = 120) -> ctk.CTkButton:
-    return ctk.CTkButton(parent, text=text, command=command, width=width, height=42, corner_radius=10, fg_color=TEAL, hover_color=TEAL_HOVER, text_color=ACCENT_INK, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"))
+    return _PrimaryButton(parent, text=text, command=command, width=width, height=42, corner_radius=10, fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=ACCENT_INK, text_color_disabled=MUTED, font=ui_font(12, "bold"))
 
 
 def _secondary_button(parent: tk.Misc, text: str, command: Callable[[], None], width: int = 100) -> ctk.CTkButton:
-    return ctk.CTkButton(parent, text=text, command=command, width=width, height=42, corner_radius=10, fg_color=SURFACE, hover_color=HOVER, text_color=INK_SUBTLE, border_width=1, border_color=BORDER, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"))
+    return ctk.CTkButton(parent, text=text, command=command, width=width, height=42, corner_radius=10, fg_color=SURFACE, hover_color=HOVER, text_color=INK_SUBTLE, border_width=1, border_color=BORDER, font=ui_font(12, "bold"))
 
 
 class SafeModalToplevel(tk.Toplevel):
@@ -188,12 +212,51 @@ class SafeModalToplevel(tk.Toplevel):
     def __init__(self, parent: tk.Misc) -> None:
         super().__init__(parent)
         self.withdraw()
+        use_ui_font_by_default()
         self._modal_parent = parent
         self._modal_grab_attempts = 0
         self._modal_ready = False
+        self._requested_size = (0, 0)
+        # Açılınca imlecin duracağı alan. focus_set() burada işe yaramaz: Tk,
+        # gösterilmemiş pencerede verilen odağı saklamaz.
+        self._first_field: tk.Misc | None = None
+        self._close_handler: Callable[[], None] = self.destroy
         self.transient(parent)
         self.protocol("WM_DELETE_WINDOW", self.destroy)
-        self.after_idle(self._activate_modal)
+        # Esc, çarpı düğmesiyle aynı işi yapar.
+        self.bind("<Escape>", self._on_escape)
+        # after_idle değil: CTkScrollableFrame kurulurken bekleyen idle işleri
+        # çalıştırır ve pencere, içeriği daha eklenmeden ölçülüp küçük açılırdı.
+        self.after(10, self._activate_modal)
+
+    def protocol(self, name: str | None = None, func: Callable[[], None] | None = None) -> object:  # type: ignore[override]
+        if name == "WM_DELETE_WINDOW" and callable(func):
+            self._close_handler = func
+        return super().protocol(name, func)
+
+    def geometry(self, new_geometry: str | None = None) -> str:  # type: ignore[override]
+        size = (new_geometry or "").split("+", 1)[0]
+        if not self._modal_ready and size.count("x") == 1:
+            width, height = size.split("x")
+            if width.isdigit() and height.isdigit():
+                # Hiç gösterilmemiş pencere winfo_width() için 1 döndürür;
+                # istenen boyut bu yüzden ayrıca tutulur.
+                self._requested_size = (int(width), int(height))
+        return super().geometry(new_geometry)
+
+    def _on_escape(self, _event: object = None) -> str:
+        self._close_handler()
+        return "break"
+
+    def _bind_submit(self, command: Callable[[], None]) -> None:
+        """Enter, pencerenin ana düğmesiyle aynı işi yapar."""
+
+        def submit(_event: object = None) -> str:
+            command()
+            return "break"
+
+        self.bind("<Return>", submit)
+        self.bind("<KP_Enter>", submit)
 
     def configure(self, cnf: dict[str, object] | None = None, **kwargs: object) -> object:
         if "fg_color" in kwargs:
@@ -206,8 +269,10 @@ class SafeModalToplevel(tk.Toplevel):
         if not self.winfo_exists():
             return
         self.update_idletasks()
-        width = max(self.winfo_reqwidth(), self.winfo_width())
-        height = max(self.winfo_reqheight(), self.winfo_height())
+        # İstenen boyut CTk birimidir; ekran ölçeğiyle içerik kadar büyür.
+        scale = scaling_of(self)
+        width = max(self.winfo_reqwidth(), round(self._requested_size[0] * scale))
+        height = max(self.winfo_reqheight(), round(self._requested_size[1] * scale))
         # Pencere, görev çubuğu payı bırakılarak ekrana kırpılır; 1366x768 gibi
         # yaygın okul ekranlarında alt düğmeler görünür kalır.
         width = min(width, max(320, self.winfo_screenwidth() - 16))
@@ -224,8 +289,9 @@ class SafeModalToplevel(tk.Toplevel):
             x = (self.winfo_screenwidth() - width) // 2
             y = (self.winfo_screenheight() - height) // 2
         x = max(0, min(x, max(0, self.winfo_screenwidth() - width)))
-        y = max(0, min(y, max(0, self.winfo_screenheight() - height)))
-        self.geometry(f"{width}x{height}+{x}+{y}")
+        # Alt düğmeler görev çubuğunun arkasında kalmasın.
+        y = max(0, min(y, max(0, self.winfo_screenheight() - 72 - height)))
+        super().geometry(f"{width}x{height}+{x}+{y}")
         self.deiconify()
         self.lift()
         self.after_idle(self._take_modal_grab)
@@ -237,7 +303,13 @@ class SafeModalToplevel(tk.Toplevel):
         if self.winfo_viewable():
             try:
                 self.grab_set()
+                # PIN ve parola pencerelerinde tıklamadan yazılabilir; alt
+                # pencere kapanınca imleç kaldığı alana döner.
+                first, self._first_field = self._first_field, None
+                target = first or self.focus_lastfor()
                 self.focus_force()
+                if target is not None and target is not self:
+                    target.focus_set()
                 self._modal_ready = True
             except tk.TclError:
                 pass
@@ -269,6 +341,67 @@ class SafeModalToplevel(tk.Toplevel):
                 pass
 
 
+class ChoiceDialog(SafeModalToplevel):
+    """Başlık, kısa açıklama ve her satırı bir işe götüren seçim penceresi."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        title: str,
+        description: str,
+        choices: tuple[tuple[str, str, str, Callable[[], None]], ...],
+    ) -> None:
+        super().__init__(parent)
+        self.title(title)
+        self.configure(fg_color=CANVAS)
+        self.resizable(False, False)
+        body = _dialog_card(self, 520, 0)
+        _dialog_title(body, title, description)
+        footer = ctk.CTkFrame(body, fg_color="transparent")
+        footer.pack(side="bottom", fill="x", padx=26, pady=(10, 20))
+        for icon_name, label, note, command in choices:
+            self._choice_row(body, icon_name, label, note, command)
+        _secondary_button(footer, "Kapat", self.destroy).pack(side="right")
+
+    def _choice_row(self, parent: tk.Misc, icon_name: str, label: str, note: str, command: Callable[[], None]) -> None:
+        row = ctk.CTkFrame(parent, fg_color=SURFACE_ALT, corner_radius=12, border_width=1, border_color=BORDER)
+        row.pack(fill="x", padx=26, pady=4)
+        ctk.CTkLabel(row, text="", image=icon(icon_name, ACCENT, 22), width=30).pack(side="left", padx=(14, 6), pady=9)
+        texts = ctk.CTkFrame(row, fg_color="transparent")
+        texts.pack(side="left", fill="both", expand=True, pady=6)
+        ctk.CTkLabel(texts, text=label, height=22, anchor="w", text_color=INK, font=ui_font(14, "bold")).pack(fill="x")
+        ctk.CTkLabel(texts, text=note, height=18, anchor="w", text_color=MUTED, font=ui_font(12)).pack(fill="x")
+
+        def choose(_event: object = None) -> None:
+            self.destroy()
+            command()
+
+        button = _secondary_button(row, "Aç", choose, width=64)
+        button.pack(side="right", padx=12)
+        # Satırın tamamı tıklanabilir; düğme klavyeyle de ulaşılan yoldur.
+        for widget in (row, texts, *row.winfo_children(), *texts.winfo_children()):
+            if widget is not button:
+                widget.bind("<Button-1>", choose)
+        row.bind("<Enter>", lambda _event: row.configure(fg_color=HOVER, border_color=ACCENT))
+        row.bind("<Leave>", lambda _event: row.configure(fg_color=SURFACE_ALT, border_color=BORDER))
+
+
+def _event_rows(events: list[EventSpec]) -> list[tuple[str, tuple[str, ...], str]]:
+    return [
+        (
+            str(index),
+            (
+                event.at.strftime("%H:%M"),
+                EVENT_LABELS[event.event_type],
+                event.label,
+                SOUND_BY_ID[event.sound_id].label if event.sound_id in SOUND_BY_ID else event.sound_id,
+            ),
+            "",
+        )
+        for index, event in enumerate(events)
+    ]
+
+
 class EventEditor(SafeModalToplevel):
     def __init__(self, parent: tk.Misc, event: EventSpec | None, on_save: Callable[[EventSpec], None]) -> None:
         super().__init__(parent)
@@ -277,6 +410,7 @@ class EventEditor(SafeModalToplevel):
         self.resizable(True, True)
         self.configure(fg_color=CANVAS)
         self.on_save = on_save
+        self.sequence = event.sequence if event else 0
         self.time_var = tk.StringVar(value=event.at.strftime("%H:%M") if event else "08:20")
         event_type = event.event_type if event else EventType.LESSON_START
         self.type_var = tk.StringVar(value=EVENT_LABELS[event_type])
@@ -308,16 +442,18 @@ class EventEditor(SafeModalToplevel):
             ("Oturum", ctk.CTkComboBox(form, variable=self.session_var, values=[SESSION_LABELS[item] for item in ("normal", "sabah", "ogle", "ortak")], state="readonly", width=400, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER, button_color=TEAL)),
         )
         for row, (label, widget) in enumerate(fields):
-            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(row=row, column=0, sticky="w", pady=9, padx=(0, 18))
+            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).grid(row=row, column=0, sticky="w", pady=9, padx=(0, 18))
             widget.grid(row=row, column=1, sticky="ew", pady=9)
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.pack(fill="x", padx=26, pady=(14, 24))
         _primary_button(buttons, "Kaydet", self._save, 120).pack(side="right")
         _secondary_button(buttons, "İptal", self.destroy, 100).pack(side="right", padx=(0, 10))
+        self._bind_submit(self._save)
+        self._first_field = fields[0][1]
 
     def _save(self) -> None:
         try:
-            parsed_time = time.fromisoformat(self.time_var.get().strip())
+            parsed_time = parse_clock(self.time_var.get())
             sound_label = self.sound_var.get().strip()
             sound_id = next(
                 (item.sound_id for item in SOUND_DEFINITIONS if item.label == sound_label),
@@ -329,13 +465,15 @@ class EventEditor(SafeModalToplevel):
                 label=self.label_var.get().strip(),
                 sound_id=sound_id,
                 session=SESSIONS_BY_LABEL.get(self.session_var.get(), self.session_var.get()),
+                sequence=self.sequence,
             )
             if not item.label or not item.sound_id:
                 raise ValueError("Açıklama ve ses boş bırakılamaz.")
         except (KeyError, ValueError) as exc:
             messagebox.showerror("Geçersiz bilgi", str(exc), parent=self)
             return
-        self.on_save(item)
+        if self.on_save(item) is False:
+            return
         self.destroy()
 
 
@@ -352,6 +490,7 @@ class RuleEditor(SafeModalToplevel):
         self.on_save = on_save
         self.weekly_schedule = weekly_schedule
         self.events = list(rule.events if rule else ())
+        self.enabled = rule.enabled if rule else True
         self.name_var = tk.StringVar(value=rule.name if rule else "Yeni tatil")
         initial_kind = rule.kind if rule else ExceptionKind.HOLIDAY
         self.kind_var = tk.StringVar(value=RULE_LABELS[initial_kind])
@@ -363,52 +502,86 @@ class RuleEditor(SafeModalToplevel):
         _dialog_title(
             card,
             "İstisnayı düzenle" if rule else "Tatil veya istisna ekle",
-            "Tatil, tören, sınav, kısaltılmış gün veya telafi gününü tanımlayın.",
+            "Tatil, tören, sınav, kısaltılmış gün veya telafi gününü tanımlayın. Tarihleri gg.aa.yyyy biçiminde yazın.",
         )
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.pack(side="bottom", fill="x", padx=26, pady=(10, 22))
         _primary_button(buttons, "Kaydet", self._save, 120).pack(side="right")
         _secondary_button(buttons, "İptal", self.destroy, 100).pack(side="right", padx=(0, 10))
 
-        form = ctk.CTkFrame(card, fg_color="transparent")
-        form.pack(fill="x", padx=26)
-        form.grid_columnconfigure(1, weight=1)
+        self._bind_submit(self._save)
+
+        # Küçük ekranda gövde kayar; Kaydet ve İptal her zaman görünür.
+        body = ctk.CTkScrollableFrame(card, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=14)
+        form = ctk.CTkFrame(body, fg_color="transparent")
+        form.pack(fill="x", padx=12)
+        form.grid_columnconfigure((1, 3), weight=1, uniform="alan")
         fields = (
             ("Ad", ctk.CTkEntry(form, textvariable=self.name_var, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER)),
-            ("Tür", ctk.CTkComboBox(form, variable=self.kind_var, values=[RULE_LABELS[item] for item in ExceptionKind], state="readonly", height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER, button_color=TEAL)),
-            ("Başlangıç (gg.aa.yyyy)", ctk.CTkEntry(form, textvariable=self.start_var, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER)),
-            ("Bitiş (gg.aa.yyyy)", ctk.CTkEntry(form, textvariable=self.end_var, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER)),
-            ("Telafi edilecek gün", ctk.CTkComboBox(form, variable=self.target_var, values=list(WEEKDAYS), state="readonly", height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER, button_color=TEAL)),
+            ("Tür", ctk.CTkComboBox(form, variable=self.kind_var, values=[RULE_LABELS[item] for item in ExceptionKind], state="readonly", command=lambda _selected: self._render_kind(), height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER, button_color=TEAL)),
+            ("Başlangıç", ctk.CTkEntry(form, textvariable=self.start_var, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER)),
+            ("Bitiş", ctk.CTkEntry(form, textvariable=self.end_var, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER)),
+            ("Telafi günü", ctk.CTkComboBox(form, variable=self.target_var, values=list(WEEKDAYS), state="readonly", height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER, button_color=TEAL)),
         )
-        for row, (label, widget) in enumerate(fields):
-            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(row=row, column=0, sticky="w", pady=5, padx=(0, 18))
-            widget.grid(row=row, column=1, sticky="ew", pady=5)
-        ctk.CTkLabel(
+        # Tarihler ve tür/telafi günü yan yana: olay listesi küçük ekranda da görünür.
+        for (label, widget), (row, column) in zip(fields, ((0, 0), (1, 0), (2, 0), (2, 2), (1, 2))):
+            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).grid(row=row, column=column, sticky="w", pady=5, padx=(18 if column else 0, 12))
+            widget.grid(row=row, column=column + 1, columnspan=3 if row == 0 else 1, sticky="ew", pady=5)
+        self.target_box = fields[-1][1]
+        self.kind_note = ctk.CTkLabel(
             form,
-            text="Telafi günü seçilirse belirtilen hafta gününün programı uygulanır.",
+            text="",
             anchor="w",
             justify="left",
             wraplength=520,
             text_color=MUTED,
-            font=ctk.CTkFont("Segoe UI Variable Text", 12),
-        ).grid(row=len(fields), column=0, columnspan=2, sticky="w", pady=(4, 0))
+            font=ui_font(12),
+        )
+        self.kind_note.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
 
-        events_card = ctk.CTkFrame(card, fg_color=SURFACE, corner_radius=12, border_width=1, border_color=BORDER)
-        events_card.pack(fill="both", expand=True, padx=26, pady=(14, 0))
-        ctk.CTkLabel(events_card, text="Özel gün olayları", anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(fill="x", padx=14, pady=(12, 4))
+        events_card = ctk.CTkFrame(body, fg_color=SURFACE, corner_radius=12, border_width=1, border_color=BORDER)
+        events_card.pack(fill="both", expand=True, padx=12, pady=(14, 6))
+        ctk.CTkLabel(events_card, text="Özel gün olayları", anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).pack(fill="x", padx=14, pady=(12, 4))
         toolbar = ctk.CTkFrame(events_card, fg_color="transparent")
         toolbar.pack(fill="x", padx=14, pady=(0, 8))
-        _secondary_button(toolbar, "Olay ekle", self._add_event, 104).pack(side="left")
-        _secondary_button(toolbar, "Düzenle", self._edit_event, 96).pack(side="left", padx=8)
-        _secondary_button(toolbar, "Sil", self._delete_event, 70).pack(side="left")
-        _secondary_button(toolbar, "Haftalık günü kopyala", self._copy_weekday, 180).pack(side="right")
-        self.event_tree = ttk.Treeview(events_card, columns=("time", "type", "label", "sound"), show="headings", height=6)
-        for key, label, width in (("time", "Saat", 70), ("type", "Tür", 150), ("label", "Açıklama", 220), ("sound", "Ses", 160)):
-            self.event_tree.heading(key, text=label)
-            self.event_tree.column(key, width=width, anchor="w")
-        self.event_tree.pack(fill="both", expand=True, padx=14, pady=(0, 14))
-        self.event_tree.bind("<Double-1>", lambda event: self._edit_event())
+        self.event_buttons = (
+            _secondary_button(toolbar, "Olay ekle", self._add_event, 100),
+            _secondary_button(toolbar, "Düzenle", self._edit_event, 90),
+            _secondary_button(toolbar, "Sil", self._delete_event, 64),
+            _secondary_button(toolbar, "Haftalık günü kopyala", self._copy_weekday, 172),
+        )
+        for index, button in enumerate(self.event_buttons):
+            button.pack(side="left" if index < 3 else "right", padx=(0, 8) if index < 3 else 0)
+        self.event_table = DataTable(
+            events_card,
+            (("time", "Saat", 60, False), ("type", "Tür", 140, True), ("label", "Açıklama", 190, True), ("sound", "Ses", 150, True)),
+            style="Compact.Treeview",
+            height=6,
+            border=False,
+        )
+        self.event_table.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self.event_tree = self.event_table.tree
+        self.event_tree.bind("<Double-1>", lambda event: self._edit_event() if self.event_tree.identify_row(event.y) else None)
         self._refresh_events()
+        self._render_kind()
+
+    def _kind(self) -> ExceptionKind:
+        return RULES_BY_LABEL[self.kind_var.get()]
+
+    def _render_kind(self) -> None:
+        """Türe göre yalnız anlamlı alanlar etkindir: tatil ve telafi günü olay taşımaz."""
+        kind = self._kind()
+        takes_events = kind not in (ExceptionKind.HOLIDAY, ExceptionKind.MAKEUP)
+        for button in self.event_buttons:
+            button.configure(state="normal" if takes_events else "disabled")
+        self.target_box.configure(state="readonly" if kind is ExceptionKind.MAKEUP else "disabled")
+        self.kind_note.configure(
+            text={
+                ExceptionKind.HOLIDAY: "Bu tarihlerde hiç zil çalmaz; aşağıdaki olaylar kullanılmaz.",
+                ExceptionKind.MAKEUP: "Bu tarihlerde, seçtiğiniz hafta gününün programı uygulanır; aşağıdaki olaylar kullanılmaz.",
+            }.get(kind, "Bu tarihlerde haftalık program yerine yalnız aşağıdaki olaylar çalar.")
+        )
 
     def _save(self) -> None:
         try:
@@ -423,23 +596,27 @@ class RuleEditor(SafeModalToplevel):
             if not self.name_var.get().strip():
                 raise ValueError("İstisna adı boş bırakılamaz.")
             target = WEEKDAYS.index(self.target_var.get()) if kind is ExceptionKind.MAKEUP else None
-            events = () if kind in (ExceptionKind.HOLIDAY, ExceptionKind.MAKEUP) else sort_specs(self.events)
-            if kind not in (ExceptionKind.HOLIDAY, ExceptionKind.MAKEUP) and not events:
+            takes_events = kind not in (ExceptionKind.HOLIDAY, ExceptionKind.MAKEUP)
+            events = sort_specs(self.events) if takes_events else ()
+            if takes_events and not events:
                 raise ValueError("Bu istisna türü için en az bir olay ekleyin veya haftalık günü kopyalayın.")
-            item = DateRule(self.name_var.get().strip(), kind, start, end, events, target)
+            if not takes_events and self.events and not messagebox.askyesno(
+                "Olaylar silinecek",
+                f"“{RULE_LABELS[kind]}” türünde özel gün olayı bulunmaz; eklediğiniz {len(self.events)} olay kaydedilmeyecek.\n\nDevam edilsin mi?",
+                parent=self,
+            ):
+                return
+            item = DateRule(self.name_var.get().strip(), kind, start, end, events, target, enabled=self.enabled)
         except (KeyError, ValueError) as exc:
             messagebox.showerror("Geçersiz bilgi", str(exc), parent=self)
             return
-        self.on_save(item)
+        if self.on_save(item) is False:
+            return
         self.destroy()
 
     def _refresh_events(self) -> None:
-        for item in self.event_tree.get_children():
-            self.event_tree.delete(item)
         self.events = list(sort_specs(self.events))
-        for index, event in enumerate(self.events):
-            sound = SOUND_BY_ID[event.sound_id].label if event.sound_id in SOUND_BY_ID else event.sound_id
-            self.event_tree.insert("", "end", iid=str(index), values=(event.at.strftime("%H:%M"), EVENT_LABELS[event.event_type], event.label, sound))
+        self.event_table.set_rows(_event_rows(self.events), empty="Henüz olay yok.")
 
     def _selected_event_index(self) -> int | None:
         selected = self.event_tree.selection()
@@ -476,7 +653,17 @@ class RuleEditor(SafeModalToplevel):
         except ValueError:
             messagebox.showerror("Geçersiz tarih", "Önce geçerli başlangıç tarihini gg.aa.yyyy biçiminde yazın.", parent=self)
             return
-        self.events = list(self.weekly_schedule.get(day.weekday(), ()))
+        copied = list(self.weekly_schedule.get(day.weekday(), ()))
+        if not copied:
+            messagebox.showinfo("Kopyalanacak zil yok", f"{WEEKDAYS[day.weekday()]} gününün haftalık programında zil yok; liste değiştirilmedi.", parent=self)
+            return
+        if self.events and not messagebox.askyesno(
+            "Olaylar değiştirilecek",
+            f"Listedeki {len(self.events)} olay silinip {WEEKDAYS[day.weekday()]} programıyla değiştirilsin mi?",
+            parent=self,
+        ):
+            return
+        self.events = copied
         self._refresh_events()
 
 
@@ -509,26 +696,20 @@ class ExtraEventsDialog(SafeModalToplevel):
         _primary_button(toolbar, "Olay ekle", self._add, 110).pack(side="left")
         _secondary_button(toolbar, "Düzenle", self._edit, 96).pack(side="left", padx=8)
         _secondary_button(toolbar, "Sil", self._delete, 70).pack(side="left")
-        self.tree = ttk.Treeview(card, columns=("time", "type", "label", "sound"), show="headings", height=9)
-        for key, label, width in (("time", "Saat", 70), ("type", "Tür", 140), ("label", "Açıklama", 210), ("sound", "Ses", 170)):
-            self.tree.heading(key, text=label)
-            self.tree.column(key, width=width, anchor="w")
-        self.tree.pack(fill="both", expand=True, padx=26, pady=(0, 6))
-        self.tree.bind("<Double-1>", lambda event: self._edit())
+        self.table = DataTable(
+            card,
+            (("time", "Saat", 60, False), ("type", "Tür", 140, True), ("label", "Açıklama", 200, True), ("sound", "Ses", 160, True)),
+            style="Compact.Treeview",
+            height=8,
+        )
+        self.table.pack(fill="both", expand=True, padx=26, pady=(0, 6))
+        self.tree = self.table.tree
+        self.tree.bind("<Double-1>", lambda event: self._edit() if self.tree.identify_row(event.y) else None)
         self._refresh()
 
     def _refresh(self) -> None:
-        for item in self.tree.get_children():
-            self.tree.delete(item)
         self.events = list(sort_specs(self.events))
-        for index, event in enumerate(self.events):
-            sound = SOUND_BY_ID[event.sound_id].label if event.sound_id in SOUND_BY_ID else event.sound_id
-            self.tree.insert(
-                "",
-                "end",
-                iid=str(index),
-                values=(event.at.strftime("%H:%M"), EVENT_LABELS[event.event_type], event.label, sound),
-            )
+        self.table.set_rows(_event_rows(self.events), empty="Bu gün için ek olay yok.")
 
     def _selected_index(self) -> int | None:
         selected = self.tree.selection()
@@ -537,10 +718,12 @@ class ExtraEventsDialog(SafeModalToplevel):
             return None
         return int(selected[0])
 
-    def _apply(self, updated: list[EventSpec]) -> None:
-        if self.on_change(sort_specs(updated)):
+    def _apply(self, updated: list[EventSpec]) -> bool:
+        saved = bool(self.on_change(sort_specs(updated)))
+        if saved:
             self.events = list(updated)
         self._refresh()
+        return saved
 
     def _add(self) -> None:
         EventEditor(self, None, lambda event: self._apply([*self.events, event]))
@@ -550,10 +733,10 @@ class ExtraEventsDialog(SafeModalToplevel):
         if index is None:
             return
 
-        def save(event: EventSpec) -> None:
+        def save(event: EventSpec) -> bool:
             updated = list(self.events)
             updated[index] = event
-            self._apply(updated)
+            return self._apply(updated)
 
         EventEditor(self, self.events[index], save)
 
@@ -598,13 +781,16 @@ class InitialSetupDialog(SafeModalToplevel):
             "\"Ders zilleri\" sayfasından tam gün veya ikili eğitim seçerek "
             "oluşturacaksınız.",
         )
+        buttons = ctk.CTkFrame(card, fg_color="transparent")
+        buttons.pack(side="bottom", fill="x", padx=26, pady=(12, 24))
+        _primary_button(buttons, "Kurulumu tamamla", self._save, 170).pack(side="right")
         form = ctk.CTkFrame(card, fg_color="transparent")
         form.pack(fill="x", padx=26)
         form.grid_columnconfigure(1, weight=1)
         fields = (
             (
                 "Okul adı",
-                ctk.CTkEntry(form, textvariable=self.school_var, height=42, corner_radius=10, fg_color=INPUT, border_color=BORDER, placeholder_text="Örnek: Atatürk Anadolu Lisesi"),
+                ctk.CTkEntry(form, textvariable=self.school_var, height=42, corner_radius=10, fg_color=INPUT, border_color=BORDER),
             ),
             (
                 "Zil ses çıkışı",
@@ -622,16 +808,17 @@ class InitialSetupDialog(SafeModalToplevel):
             ),
         )
         for row, (label, widget) in enumerate(fields):
-            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(
+            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).grid(
                 row=row, column=0, sticky="w", padx=(0, 16), pady=8
             )
             widget.grid(row=row, column=1, sticky="ew", pady=8)
+        self._first_field = fields[0][1]
         info = ctk.CTkFrame(card, fg_color=INFO_BG, corner_radius=12)
         info.pack(fill="x", padx=26, pady=(18, 0))
         ctk.CTkLabel(
             info,
             text=(
-                "ⓘ  Başlangıç için 08:20'de başlayan 8 derslik hafta içi programı "
+                "Başlangıç için 08:20'de başlayan 8 derslik hafta içi programı "
                 "kurulur. Ders zilleri sayfasındaki “Sıfırla ve yeniden oluştur” "
                 "düğmesi bu saatleri tümüyle silip okulunuza göre yeniden kurar."
             ),
@@ -639,11 +826,8 @@ class InitialSetupDialog(SafeModalToplevel):
             justify="left",
             anchor="w",
             wraplength=470,
-            font=ctk.CTkFont("Segoe UI Variable Text", 12),
+            font=ui_font(12),
         ).pack(fill="x", padx=14, pady=12)
-        buttons = ctk.CTkFrame(card, fg_color="transparent")
-        buttons.pack(fill="x", padx=26, pady=(18, 24))
-        _primary_button(buttons, "Kurulumu tamamla", self._save, 170).pack(side="right")
         self.protocol("WM_DELETE_WINDOW", self._use_defaults)
         self.bind("<Return>", lambda event: self._save())
 
@@ -716,16 +900,16 @@ class PinDialog(SafeModalToplevel):
             if first_run
             else "Yeni PIN'i iki kez girin. PIN bu bilgisayarda şifrelenerek saklanır."
         )
-        ctk.CTkLabel(card, text=heading, text_color=INK, font=ctk.CTkFont("Segoe UI Variable Display", 22, "bold")).pack()
+        ctk.CTkLabel(card, text=heading, text_color=INK, font=display_font(22)).pack()
         ctk.CTkLabel(
             card,
             text=description,
             text_color=MUTED,
             justify="left",
             wraplength=360,
-            font=ctk.CTkFont("Segoe UI Variable Text", 12),
+            font=ui_font(12),
         ).pack(pady=(6, 18))
-        ctk.CTkLabel(card, text="PIN", text_color=INK_SUBTLE, anchor="w", font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(fill="x", padx=28)
+        ctk.CTkLabel(card, text="PIN", text_color=INK_SUBTLE, anchor="w", font=ui_font(12, "bold")).pack(fill="x", padx=28)
         pin_entry = ctk.CTkEntry(
             card,
             textvariable=self.pin_var,
@@ -734,10 +918,9 @@ class PinDialog(SafeModalToplevel):
             corner_radius=10,
             fg_color=INPUT,
             border_color=BORDER,
-            placeholder_text=f"{self.minimum}–12 rakam",
         )
         pin_entry.pack(fill="x", padx=28, pady=(5, 12))
-        ctk.CTkLabel(card, text="PIN (tekrar)", text_color=INK_SUBTLE, anchor="w", font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(fill="x", padx=28)
+        ctk.CTkLabel(card, text="PIN (tekrar)", text_color=INK_SUBTLE, anchor="w", font=ui_font(12, "bold")).pack(fill="x", padx=28)
         repeat_entry = ctk.CTkEntry(
             card,
             textvariable=self.repeat_var,
@@ -746,7 +929,6 @@ class PinDialog(SafeModalToplevel):
             corner_radius=10,
             fg_color=INPUT,
             border_color=BORDER,
-            placeholder_text="Aynı PIN'i yeniden girin",
         )
         repeat_entry.pack(fill="x", padx=28, pady=(5, 8))
         self.message_label = ctk.CTkLabel(
@@ -756,7 +938,7 @@ class PinDialog(SafeModalToplevel):
             anchor="w",
             justify="left",
             wraplength=380,
-            font=ctk.CTkFont("Segoe UI Variable Text", 11),
+            font=ui_font(12),
         )
         self.message_label.pack(fill="x", padx=28, pady=(0, 14))
         buttons = ctk.CTkFrame(card, fg_color="transparent")
@@ -784,7 +966,7 @@ class PinDialog(SafeModalToplevel):
             text_color="#FFFFFF",
         ).pack(side="left", fill="x", expand=True, padx=(5, 0))
         self.bind("<Return>", lambda event: self._save())
-        pin_entry.focus_set()
+        self._first_field = pin_entry
 
     def _warn(self, message: str) -> None:
         self.message_label.configure(text=message, text_color=CRITICAL)
@@ -823,28 +1005,30 @@ class LoginDialog(SafeModalToplevel):
         self.throttle = throttle
         self.result: str | None = None
         roles = auth.configured_roles()
-        self.role_var = tk.StringVar(value=roles[0])
+        # Kullanıcı ham kimlik değil profil adını görür.
+        self._roles_by_label = {ROLE_LABELS.get(role, role): role for role in roles}
+        self.role_var = tk.StringVar(value=next(iter(self._roles_by_label)))
         self.pin_var = tk.StringVar()
         form = ctk.CTkFrame(self, fg_color=SURFACE, corner_radius=20, border_width=1, border_color=BORDER)
         form.pack(fill="both", expand=True, padx=34, pady=34)
         self._brand_image = ctk.CTkImage(light_image=load_brand_image(), dark_image=load_brand_image(), size=(56, 56))
         ctk.CTkLabel(form, text="", image=self._brand_image, width=56, height=56).pack(pady=(28, 12))
-        ctk.CTkLabel(form, text="Tekrar hoş geldiniz", text_color=INK, font=ctk.CTkFont("Segoe UI Variable Display", 22, "bold")).pack()
-        ctk.CTkLabel(form, text="Devam etmek için profilinizi seçip PIN'inizi girin.", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12), wraplength=320).pack(pady=(4, 18))
-        ctk.CTkLabel(form, text="Profil", text_color=INK_SUBTLE, anchor="w", font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(fill="x", padx=28)
-        ctk.CTkComboBox(form, variable=self.role_var, values=list(roles), state="readonly", height=44, corner_radius=10, fg_color=SURFACE, border_color=BORDER, button_color=ACCENT_STRONG).pack(fill="x", padx=28, pady=(5, 12))
-        ctk.CTkLabel(form, text="PIN", text_color=INK_SUBTLE, anchor="w", font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(fill="x", padx=28)
-        pin_entry = ctk.CTkEntry(form, textvariable=self.pin_var, show="●", height=44, corner_radius=10, fg_color=SURFACE, border_color=BORDER, placeholder_text="PIN'inizi girin")
+        ctk.CTkLabel(form, text="Tekrar hoş geldiniz", text_color=INK, font=display_font(22)).pack()
+        ctk.CTkLabel(form, text="Devam etmek için profilinizi seçip PIN'inizi girin.", text_color=MUTED, font=ui_font(12), wraplength=320).pack(pady=(4, 18))
+        ctk.CTkLabel(form, text="Profil", text_color=INK_SUBTLE, anchor="w", font=ui_font(12, "bold")).pack(fill="x", padx=28)
+        ctk.CTkComboBox(form, variable=self.role_var, values=list(self._roles_by_label), state="readonly", height=44, corner_radius=10, fg_color=SURFACE, border_color=BORDER, button_color=ACCENT_STRONG).pack(fill="x", padx=28, pady=(5, 12))
+        ctk.CTkLabel(form, text="PIN", text_color=INK_SUBTLE, anchor="w", font=ui_font(12, "bold")).pack(fill="x", padx=28)
+        pin_entry = ctk.CTkEntry(form, textvariable=self.pin_var, show="●", height=44, corner_radius=10, fg_color=SURFACE, border_color=BORDER)
         pin_entry.pack(fill="x", padx=28, pady=(5, 16))
         buttons = ctk.CTkFrame(form, fg_color="transparent")
         buttons.pack(fill="x", padx=28, pady=(0, 24))
         ctk.CTkButton(buttons, text="Kapat", command=self.destroy, height=42, corner_radius=10, fg_color=SURFACE, hover_color=HOVER, text_color=INK_SUBTLE, border_width=1, border_color=BORDER).pack(side="left", fill="x", expand=True, padx=(0, 5))
         ctk.CTkButton(buttons, text="Giriş yap", command=self._login, height=44, corner_radius=10, fg_color=ACCENT_STRONG, hover_color=ACCENT_HOVER, text_color="#FFFFFF").pack(side="left", fill="x", expand=True, padx=(5, 0))
         self.bind("<Return>", lambda event: self._login())
-        pin_entry.focus_set()
+        self._first_field = pin_entry
 
     def _login(self) -> None:
-        role = self.role_var.get()
+        role = self._roles_by_label[self.role_var.get()]
         pin = self.pin_var.get()
         if self.throttle is not None:
             # Bekleme denetimi, doğrulama ve sonucun kaydı tek atomik adımdır (U1).
@@ -882,12 +1066,12 @@ class ProfileManager(SafeModalToplevel):
         for child in self.frame.winfo_children():
             child.destroy()
         self.frame.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(self.frame, text="PIN profilleri", text_color=INK, font=ctk.CTkFont("Segoe UI Variable Display", 22, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", padx=24, pady=(22, 2))
-        ctk.CTkLabel(self.frame, text="Yetki düzeylerinin giriş kodlarını buradan yönetin.", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12)).grid(row=1, column=0, columnspan=3, sticky="w", padx=24, pady=(0, 16))
+        ctk.CTkLabel(self.frame, text="PIN profilleri", text_color=INK, font=display_font(22)).grid(row=0, column=0, columnspan=3, sticky="w", padx=24, pady=(22, 2))
+        ctk.CTkLabel(self.frame, text="Yetki düzeylerinin giriş kodlarını buradan yönetin.", text_color=MUTED, font=ui_font(12)).grid(row=1, column=0, columnspan=3, sticky="w", padx=24, pady=(0, 16))
         for row, (role, label) in enumerate(ROLE_LABELS.items(), start=1):
             configured = self.auth.profiles[role].configured
             actual_row = row + 1
-            ctk.CTkLabel(self.frame, text=label, text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(row=actual_row, column=0, sticky="w", padx=(24, 12), pady=9)
+            ctk.CTkLabel(self.frame, text=label, text_color=INK, font=ui_font(12, "bold")).grid(row=actual_row, column=0, sticky="w", padx=(24, 12), pady=9)
             ctk.CTkLabel(self.frame, text="●  PIN ayarlı" if configured else "○  PIN ayarlanmamış", text_color=TEAL if configured else MUTED).grid(row=actual_row, column=1, sticky="w", padx=12)
             _secondary_button(self.frame, "PIN değiştir" if configured else "PIN ayarla", lambda selected=role: self._set_pin(selected), 120).grid(row=actual_row, column=2, padx=(12, 24), pady=7)
         _primary_button(self.frame, "Kapat", self.destroy, 110).grid(row=6, column=0, columnspan=3, sticky="e", padx=24, pady=(16, 22))
@@ -902,11 +1086,24 @@ class ProfileManager(SafeModalToplevel):
         except ValueError as exc:
             messagebox.showerror("Geçersiz PIN", str(exc), parent=self)
             return
+        except OSError as exc:
+            messagebox.showerror("PIN kaydedilemedi", f"Diske yazılamadı; önceki PIN geçerli kaldı.\n\n{exc}", parent=self)
+            return
         self._render()
 
 
 class SoundTestDialog(SafeModalToplevel):
-    def __init__(self, parent: tk.Misc, sound_ids: list[str], on_play: Callable[[str], None], on_complete: Callable[[], None]) -> None:
+    # Önce her gün çalan ziller; tatbikat ve ikaz sesleri listenin sonundadır.
+    FIRST_SOUNDS = ("ogrenci", "ogretmen", "teneffus")
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        sound_ids: list[str],
+        on_play: Callable[[str], None],
+        on_complete: Callable[[], None],
+        on_stop: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(parent)
         self.title("Kurulum sonrası ses testi")
         self.geometry("650x650")
@@ -916,13 +1113,30 @@ class SoundTestDialog(SafeModalToplevel):
         frame = ctk.CTkFrame(self, fg_color=SURFACE, corner_radius=18, border_width=1, border_color=BORDER)
         frame.pack(fill="both", expand=True, padx=24, pady=24)
         _dialog_title(frame, "Ses testi", "Her zil türünü sırayla dinleyin. Amplifikatör seviyesini düşükten başlayarak ayarlayın.")
+        footer = ctk.CTkFrame(frame, fg_color="transparent")
+        footer.pack(side="bottom", fill="x", padx=26, pady=(0, 24))
+        _primary_button(footer, "Testi tamamla", self._complete, 145).pack(side="right")
+        if on_stop is not None:
+            # Kipli pencere ana penceredeki düğmeyi kilitler; ses buradan da kesilebilmelidir.
+            stop = _secondary_button(footer, "Sesi durdur", on_stop, 130)
+            stop.configure(text_color=CRITICAL, border_color=CRITICAL)
+            stop.pack(side="left")
         sounds = ctk.CTkScrollableFrame(frame, fg_color=SURFACE, corner_radius=12, border_width=1, border_color=BORDER)
         sounds.pack(fill="both", expand=True, padx=26, pady=(0, 16))
         sounds.grid_columnconfigure(0, weight=1)
-        for row, sound_id in enumerate(sound_ids):
-            ctk.CTkLabel(sounds, text=sound_id.replace("_", " ").title(), anchor="w", text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(row=row, column=0, sticky="ew", padx=14, pady=8)
-            _secondary_button(sounds, "▶  Dinle", lambda selected=sound_id: on_play(selected), 105).grid(row=row, column=1, padx=14, pady=8)
-        _primary_button(frame, "Testi tamamla", self._complete, 145).pack(anchor="e", padx=26, pady=(0, 24))
+        catalog = {item.sound_id: index for index, item in enumerate(SOUND_DEFINITIONS)}
+        ordered = sorted(
+            sound_ids,
+            key=lambda item: (
+                self.FIRST_SOUNDS.index(item) if item in self.FIRST_SOUNDS else len(self.FIRST_SOUNDS),
+                catalog.get(item, len(catalog)),
+                item,
+            ),
+        )
+        for row, sound_id in enumerate(ordered):
+            label = SOUND_BY_ID[sound_id].label if sound_id in SOUND_BY_ID else sound_id
+            ctk.CTkLabel(sounds, text=label, anchor="w", text_color=INK, font=ui_font(12, "bold")).grid(row=row, column=0, sticky="ew", padx=14, pady=8)
+            _secondary_button(sounds, "Dinle", lambda selected=sound_id: on_play(selected), 105).grid(row=row, column=1, padx=14, pady=8)
         self.protocol("WM_DELETE_WINDOW", self._complete)
 
     def _complete(self) -> None:
@@ -938,7 +1152,7 @@ class SoundTestDialog(SafeModalToplevel):
 class SettingsDialog(SafeModalToplevel):
     def __init__(self, parent: tk.Misc, config: SchoolConfig, devices: tuple[str, ...], on_save: Callable[[str, bool, str, str | None, int, int, bool, bool], None]) -> None:
         super().__init__(parent)
-        self.title("Temel ayarlar")
+        self.title("Okul ve cihaz ayarları")
         self.geometry("690x780")
         self.resizable(True, True)
         self.configure(fg_color=CANVAS)
@@ -955,9 +1169,16 @@ class SettingsDialog(SafeModalToplevel):
         self.bell_volume_var = tk.DoubleVar(value=config.bell_volume)
         card = ctk.CTkFrame(self, fg_color=SURFACE, corner_radius=18, border_width=1, border_color=BORDER)
         card.pack(fill="both", expand=True, padx=24, pady=24)
-        _dialog_title(card, "Temel ayarlar", "Okul kimliğini, zil davranışını ve kullanılacak ses çıkışlarını yönetin.")
-        form = ctk.CTkFrame(card, fg_color="transparent")
-        form.pack(fill="both", expand=True, padx=26)
+        _dialog_title(card, "Okul ve cihaz ayarları", "Okul kimliğini, zil davranışını ve kullanılacak ses çıkışlarını yönetin.")
+        # Düğmeler önce yerleşir, gövde kayar: ekran ölçeği büyük ya da ekran
+        # küçük olsa da Kaydet ve İptal görünür kalır.
+        buttons = ctk.CTkFrame(card, fg_color="transparent")
+        buttons.pack(side="bottom", fill="x", padx=26, pady=(12, 22))
+        _primary_button(buttons, "Kaydet", self._save, 120).pack(side="right")
+        _secondary_button(buttons, "İptal", self.destroy, 100).pack(side="right", padx=(0, 10))
+        self._bind_submit(self._save)
+        form = ctk.CTkScrollableFrame(card, fg_color="transparent")
+        form.pack(fill="both", expand=True, padx=(20, 14))
         form.grid_columnconfigure(1, weight=1)
         fields = (
             ("Okul adı", ctk.CTkEntry(form, textvariable=self.school_var, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER)),
@@ -966,16 +1187,16 @@ class SettingsDialog(SafeModalToplevel):
             # de görüntülenir; kullanıcı yeni bir cihaz seçebilir.
             ("Zil ses çıkışı", ctk.CTkComboBox(form, variable=self.device_var, values=list(dict.fromkeys(("varsayilan", *devices, config.selected_device))), state="readonly", height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER, button_color=TEAL)),
             ("Anons ses çıkışı", ctk.CTkComboBox(form, variable=self.announcement_device_var, values=list(dict.fromkeys(("zil ile aynı", "varsayilan", *devices, *((config.announcement_device,) if config.announcement_device else ())))), state="readonly", height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER, button_color=TEAL)),
-            ("Kaçırılan zil toleransı", ctk.CTkEntry(form, textvariable=self.grace_var, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER)),
+            ("Kaçırılan zil toleransı (sn)", ctk.CTkEntry(form, textvariable=self.grace_var, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER)),
         )
         for row, (label, widget) in enumerate(fields):
-            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=9)
+            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=9)
             widget.grid(row=row, column=1, sticky="ew", pady=9)
         volume_row = ctk.CTkFrame(form, fg_color=SURFACE_ALT, corner_radius=10)
         volume_row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(12, 4))
         volume_row.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(volume_row, text="Zil ses düzeyi", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(row=0, column=0, padx=(14, 12), pady=12)
-        self.bell_volume_label = ctk.CTkLabel(volume_row, text=f"%{config.bell_volume}", width=46, text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"))
+        ctk.CTkLabel(volume_row, text="Zil ses düzeyi", text_color=INK_SUBTLE, font=ui_font(12, "bold")).grid(row=0, column=0, padx=(14, 12), pady=12)
+        self.bell_volume_label = ctk.CTkLabel(volume_row, text=f"%{config.bell_volume}", width=46, text_color=INK, font=ui_font(12, "bold"))
         self.bell_volume_label.grid(row=0, column=2, padx=(10, 14), pady=12)
         ctk.CTkSlider(
             volume_row,
@@ -994,15 +1215,11 @@ class SettingsDialog(SafeModalToplevel):
         ctk.CTkSwitch(form, text="Haftada bir okulapp.org'dan yeni sürüm olup olmadığını denetle", variable=self.update_check_var, progress_color=TEAL, button_hover_color=TEAL_HOVER, text_color=INK).grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 8))
         info = ctk.CTkFrame(form, fg_color=SUCCESS_BG, corner_radius=10)
         info.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(8, 0))
-        ctk.CTkLabel(info, text="ⓘ  USB ses kartını adına göre seçerseniz, çıkarıldığında sistem kontrolü kritik uyarı verir.", text_color=SUCCESS, justify="left", wraplength=550).pack(fill="x", padx=14, pady=12)
-        buttons = ctk.CTkFrame(card, fg_color="transparent")
-        buttons.pack(fill="x", padx=26, pady=(18, 24))
-        _primary_button(buttons, "Kaydet", self._save, 120).pack(side="right")
-        _secondary_button(buttons, "İptal", self.destroy, 100).pack(side="right", padx=(0, 10))
+        ctk.CTkLabel(info, text="USB ses kartını adına göre seçerseniz, çıkarıldığında sistem kontrolü kritik uyarı verir.", text_color=SUCCESS, justify="left", wraplength=550).pack(fill="x", padx=14, pady=12)
 
     def _save(self) -> None:
         try:
-            grace = int(self.grace_var.get())
+            grace = _parse_whole_number("Kaçırılan zil toleransı", self.grace_var.get())
             if not 0 <= grace <= 3600:
                 raise ValueError("Tolerans 0–3600 saniye arasında olmalıdır.")
             school = self.school_var.get().strip()
@@ -1016,7 +1233,7 @@ class SettingsDialog(SafeModalToplevel):
         announcement_device = (
             None if announcement_device_text == "zil ile aynı" else announcement_device_text
         )
-        self.on_save(
+        saved = self.on_save(
             school,
             self.preparation_var.get(),
             device,
@@ -1026,12 +1243,18 @@ class SettingsDialog(SafeModalToplevel):
             self.time_check_var.get(),
             self.update_check_var.get(),
         )
+        if saved is False:
+            # Yazılamadı: girilen değerler kaybolmasın.
+            return
         self.destroy()
 
 
 class LessonTimesDialog(SafeModalToplevel):
-    def __init__(self, parent: tk.Misc, lesson_no: int, student: EventSpec | None, teacher: EventSpec, lesson_end: EventSpec | None, on_save: Callable[[EventSpec | None, EventSpec, EventSpec | None], None]) -> None:
+    def __init__(self, parent: tk.Misc, lesson_no: int, student: EventSpec | None, teacher: EventSpec, lesson_end: EventSpec | None, on_save: Callable[[EventSpec | None, EventSpec, EventSpec | None], object], not_before: time | None = None, not_after: time | None = None) -> None:
         super().__init__(parent)
+        # Aynı oturumdaki komşu derslerin sınırları: ders, komşusunun içine taşınamaz.
+        self.not_before = not_before
+        self.not_after = not_after
         self.title(f"{lesson_no}. ders saatleri")
         self.resizable(True, True)
         self.student = student
@@ -1046,30 +1269,36 @@ class LessonTimesDialog(SafeModalToplevel):
         form = ctk.CTkFrame(card, fg_color="transparent")
         form.pack(fill="both", expand=True, padx=26)
         form.grid_columnconfigure(1, weight=1)
-        for row, (label, variable) in enumerate((("Öğrenci zili", self.student_var), ("Öğretmen zili", self.teacher_var), ("Ders bitişi", self.end_var))):
+        for row, (label, variable) in enumerate((("Öğrenci zili (SS:DD)", self.student_var), ("Öğretmen zili (SS:DD)", self.teacher_var), ("Ders bitişi (SS:DD)", self.end_var))):
             ctk.CTkLabel(form, text=label, text_color=INK, anchor="w").grid(row=row, column=0, sticky="w", padx=(0, 16), pady=8)
-            ctk.CTkEntry(form, textvariable=variable, height=40, corner_radius=9, fg_color=INPUT, border_color=BORDER, placeholder_text="SS:DD").grid(row=row, column=1, sticky="ew", pady=8)
+            ctk.CTkEntry(form, textvariable=variable, height=40, corner_radius=9, fg_color=INPUT, border_color=BORDER).grid(row=row, column=1, sticky="ew", pady=8)
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.pack(fill="x", padx=26, pady=(12, 22))
+        self._bind_submit(self._save)
         _primary_button(buttons, "Kaydet", self._save).pack(side="right")
         _secondary_button(buttons, "İptal", self.destroy).pack(side="right", padx=(0, 8))
 
     def _save(self) -> None:
         try:
-            teacher_at = time.fromisoformat(self.teacher_var.get().strip())
-            end_at = time.fromisoformat(self.end_var.get().strip()) if self.end_var.get().strip() else None
-            student_at = time.fromisoformat(self.student_var.get().strip()) if self.student_var.get().strip() else None
-            if end_at and datetime.combine(date.today(), end_at) <= datetime.combine(date.today(), teacher_at):
+            teacher_at = parse_clock(self.teacher_var.get())
+            end_at = parse_clock(self.end_var.get()) if self.end_var.get().strip() else None
+            student_at = parse_clock(self.student_var.get()) if self.student_var.get().strip() else None
+            if end_at and end_at <= teacher_at:
                 raise ValueError("Ders bitişi öğretmen zilinden sonra olmalıdır.")
-            if student_at and datetime.combine(date.today(), student_at) > datetime.combine(date.today(), teacher_at):
+            if student_at and student_at > teacher_at:
                 raise ValueError("Öğrenci zili öğretmen zilinden sonra olamaz.")
+            if self.not_before and (student_at or teacher_at) < self.not_before:
+                raise ValueError(f"Bu ders, önceki dersin bitişinden ({self.not_before:%H:%M}) önce başlayamaz.")
+            if self.not_after and (end_at or teacher_at) > self.not_after:
+                raise ValueError(f"Bu ders, sonraki dersin zilinden ({self.not_after:%H:%M}) sonra bitemez.")
         except ValueError as exc:
             messagebox.showerror("Geçersiz saat", str(exc), parent=self)
             return
         student = replace(self.student, at=student_at) if self.student and student_at else None
         teacher = replace(self.teacher, at=teacher_at)
         lesson_end = replace(self.lesson_end, at=end_at) if self.lesson_end and end_at else None
-        self.on_save(student, teacher, lesson_end)
+        if self.on_save(student, teacher, lesson_end) is False:
+            return
         self.destroy()
 
 
@@ -1092,6 +1321,7 @@ class CopyScheduleDialog(SafeModalToplevel):
             ctk.CTkCheckBox(body, text=WEEKDAYS[day], variable=variable, checkbox_width=20, checkbox_height=20, corner_radius=5, fg_color=TEAL, hover_color=TEAL_HOVER, text_color=INK).pack(anchor="w", pady=7)
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.pack(fill="x", padx=26, pady=(12, 24))
+        self._bind_submit(self._apply)
         _primary_button(buttons, "Seçilenlere uygula", self._apply, 160).pack(side="right")
         _secondary_button(buttons, "Tüm günlere uygula", self._apply_all, 145).pack(side="right", padx=(0, 8))
         _secondary_button(buttons, "İptal", self.destroy).pack(side="right", padx=(0, 8))
@@ -1175,11 +1405,12 @@ class AcademicCalendarDialog(SafeModalToplevel):
         form.pack(fill="both", expand=True, padx=20)
         form.grid_columnconfigure(1, weight=1)
         for row, (key, label) in enumerate(self.FIELD_LABELS):
-            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=6)
+            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=6)
             ctk.CTkEntry(form, textvariable=self.variables[key], height=36, corner_radius=9, fg_color=SURFACE, border_color=BORDER).grid(row=row, column=1, sticky="ew", pady=6)
         ctk.CTkSwitch(form, text="Türkiye'deki sabit resmî tatilleri otomatik uygula", variable=self.official_var, progress_color=TEAL, text_color=INK).grid(row=len(self.FIELD_LABELS), column=0, columnspan=2, sticky="w", pady=(14, 6))
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.pack(fill="x", padx=26, pady=(14, 22))
+        self._bind_submit(self._save)
         _primary_button(buttons, "Takvimi kaydet", self._save, 140).pack(side="right")
         _secondary_button(buttons, "İptal", self.destroy).pack(side="right", padx=(0, 8))
 
@@ -1217,12 +1448,18 @@ class AcademicCalendarDialog(SafeModalToplevel):
                 optional_date("sacrifice_start"), optional_date("sacrifice_end"), self.official_var.get(),
             )
             errors = calendar.validate()
+            # Yalnız elle girişte denetlenir; kayıtlı eski takvimler açılmaya devam eder.
+            if not calendar.label:
+                errors.append("Ders yılı adı boş bırakılamaz.")
+            if calendar.term2_start <= calendar.term1_end:
+                errors.append("2. dönem, 1. dönem bittikten sonra başlamalıdır.")
             if errors:
-                raise ValueError("\n".join(errors))
+                raise ValueError("\n".join(dict.fromkeys(errors)))
         except ValueError as exc:
             messagebox.showerror("Geçersiz takvim", str(exc), parent=self)
             return
-        self.on_save(calendar)
+        if self.on_save(calendar) is False:
+            return
         self.destroy()
 
 
@@ -1246,24 +1483,30 @@ class CeremonyDialog(SafeModalToplevel):
         form.grid_columnconfigure(1, weight=1)
         fields = (
             ("Tarih (gg.aa.yyyy)", ctk.CTkEntry(form, textvariable=self.date_var, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER)),
-            ("Başlangıç saati", ctk.CTkEntry(form, textvariable=self.time_var, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER)),
+            ("Başlangıç saati (SS:DD)", ctk.CTkEntry(form, textvariable=self.time_var, height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER)),
             ("Senaryo", ctk.CTkComboBox(form, variable=self.scenario_var, values=list(self.scenario_labels), state="readonly", height=40, corner_radius=10, fg_color=SURFACE, border_color=BORDER, button_color=TEAL)),
         )
         for row, (label, widget) in enumerate(fields):
-            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=9)
+            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=9)
             widget.grid(row=row, column=1, sticky="ew", pady=9)
         note = ctk.CTkFrame(card, fg_color=INFO_BG, corner_radius=10)
         note.pack(fill="x", padx=26, pady=(16, 0))
-        ctk.CTkLabel(note, text="ⓘ  10 Kasım akışı iki dakikalık saygı duruşunu tamamlar, ardından İstiklal Marşı'nı çalar.", text_color=INFO_TEXT, justify="left", wraplength=540).pack(fill="x", padx=14, pady=12)
+        ctk.CTkLabel(note, text="10 Kasım akışı iki dakikalık saygı duruşunu tamamlar, ardından İstiklal Marşı'nı çalar.", text_color=INFO_TEXT, justify="left", wraplength=540).pack(fill="x", padx=14, pady=12)
         buttons = ctk.CTkFrame(card, fg_color="transparent")
         buttons.pack(fill="x", padx=26, pady=(18, 24))
+        self._bind_submit(self._save)
         _primary_button(buttons, "Takvime ekle", self._save, 145).pack(side="right")
         _secondary_button(buttons, "İptal", self.destroy, 100).pack(side="right", padx=(0, 10))
 
     def _save(self) -> None:
         try:
-            day = _parse_turkish_date(self.date_var.get())
-            at = time.fromisoformat(self.time_var.get().strip())
+            try:
+                day = _parse_turkish_date(self.date_var.get())
+            except ValueError:
+                raise ValueError("Tarihi gg.aa.yyyy biçiminde yazın (ör. 10.11.2026).") from None
+            if day < date.today():
+                raise ValueError("Geçmiş bir tarihe tören planlanamaz; bu tören hiç çalmazdı.")
+            at = parse_clock(self.time_var.get())
             scenario = self.scenario_labels[self.scenario_var.get()]
             events = ceremony_events(scenario, at)
             name = CEREMONY_SCENARIOS[scenario]
@@ -1271,7 +1514,8 @@ class CeremonyDialog(SafeModalToplevel):
         except (ValueError, KeyError) as exc:
             messagebox.showerror("Geçersiz tören bilgisi", str(exc), parent=self)
             return
-        self.on_save(rule)
+        if self.on_save(rule) is False:
+            return
         self.destroy()
 
 
@@ -1303,6 +1547,7 @@ class ExamDialog(SafeModalToplevel):
         # Kaydetmede pencere çakışması denetlenecek diğer kurallar; düzenlenen
         # kuralın kendisi çağıran tarafından (liste konumuyla) dışarıda bırakılır.
         self.other_rules = tuple(other_rules)
+        self.enabled = rule.enabled if rule else True
         plan = rule.exam_plan if rule and rule.exam_plan else ExamPlan((ExamSlot(time(9, 0), 40),))
         today = date.today()
         self.name_var = tk.StringVar(value=rule.name if rule else "Sınav haftası")
@@ -1315,7 +1560,6 @@ class ExamDialog(SafeModalToplevel):
         self._preview_after: str | None = None
 
         card = _dialog_card(self, 760, 860)
-        self._card = card
         _dialog_title(
             card,
             "Sınavı düzenle" if rule else "Sınav planla",
@@ -1327,10 +1571,8 @@ class ExamDialog(SafeModalToplevel):
         _primary_button(buttons, "Kaydet" if rule else "Takvime ekle", self._save, 140).pack(side="right")
         _secondary_button(buttons, "İptal", self.destroy).pack(side="right", padx=(0, 10))
 
-        # SafeModalToplevel boyutu istenen boydan hesaplar; kaydırılabilir gövde
-        # açık yükseklik istemezse pencere başlık ve düğmelere çöker. Küçük
-        # ekranda pencere kırpılır ve gövde kaydırılır.
-        body = ctk.CTkScrollableFrame(card, fg_color="transparent", height=560)
+        # Küçük ekranda pencere kırpılır ve gövde kaydırılır.
+        body = ctk.CTkScrollableFrame(card, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=16)
         form = ctk.CTkFrame(body, fg_color="transparent")
         form.pack(fill="x", padx=10)
@@ -1340,12 +1582,12 @@ class ExamDialog(SafeModalToplevel):
             ("İlk sınav günü (gg.aa.yyyy)", self.start_var),
             ("Son sınav günü (gg.aa.yyyy)", self.end_var),
         )):
-            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=6)
+            ctk.CTkLabel(form, text=label, anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).grid(row=row, column=0, sticky="w", padx=(0, 18), pady=6)
             ctk.CTkEntry(form, textvariable=variable, height=38, corner_radius=10, fg_color=SURFACE, border_color=BORDER).grid(row=row, column=1, sticky="ew", pady=6)
         # Yedi gün kutusu dar form sütununa sığmaz; kendi satırındadır.
         days = ctk.CTkFrame(body, fg_color="transparent")
         days.pack(fill="x", padx=10, pady=(6, 0))
-        ctk.CTkLabel(days, text="Sınav günleri", anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(side="left", padx=(0, 14))
+        ctk.CTkLabel(days, text="Sınav günleri", anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).pack(side="left", padx=(0, 14))
         for day, variable in enumerate(self.day_vars):
             ctk.CTkCheckBox(days, text=WEEKDAY_SHORT[day], variable=variable, width=58, checkbox_width=18, checkbox_height=18, corner_radius=5, fg_color=TEAL, hover_color=TEAL_HOVER, text_color=INK, command=self._schedule_preview).pack(side="left", padx=(0, 2))
 
@@ -1353,7 +1595,7 @@ class ExamDialog(SafeModalToplevel):
         slots_card.pack(fill="x", padx=10, pady=(12, 0))
         header = ctk.CTkFrame(slots_card, fg_color="transparent")
         header.pack(fill="x", padx=14, pady=(12, 4))
-        ctk.CTkLabel(header, text="Sınav oturumları (her gün aynı saatlerde)", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(side="left")
+        ctk.CTkLabel(header, text="Sınav oturumları (her gün aynı saatlerde)", text_color=INK_SUBTLE, font=ui_font(12, "bold")).pack(side="left")
         self.add_slot_button = _secondary_button(header, "Oturum ekle", self._add_slot_from_button, 120)
         self.add_slot_button.pack(side="right")
         self.slots_frame = ctk.CTkFrame(slots_card, fg_color="transparent")
@@ -1365,33 +1607,17 @@ class ExamDialog(SafeModalToplevel):
         options.pack(fill="x", padx=10, pady=(12, 0))
         lead_row = ctk.CTkFrame(options, fg_color="transparent")
         lead_row.pack(fill="x")
-        ctk.CTkLabel(lead_row, text="Hazırlık anonsu sınavdan kaç dakika önce? (0 = yok)", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(side="left")
+        ctk.CTkLabel(lead_row, text="Hazırlık anonsu sınavdan kaç dakika önce? (0 = yok)", text_color=INK_SUBTLE, font=ui_font(12, "bold")).pack(side="left")
         ctk.CTkEntry(lead_row, textvariable=self.lead_var, width=64, height=36, corner_radius=9, fg_color=SURFACE, border_color=BORDER).pack(side="left", padx=10)
         ctk.CTkSwitch(options, text="Sınav saatleri dışında ders zilleri çalmaya devam etsin", variable=self.keep_var, progress_color=TEAL, button_hover_color=TEAL_HOVER, text_color=INK, command=self._schedule_preview).pack(anchor="w", pady=(10, 0))
 
-        ctk.CTkLabel(body, text="Önizleme", anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).pack(fill="x", padx=10, pady=(14, 4))
-        self.preview = ctk.CTkTextbox(body, height=190, wrap="word", fg_color=SURFACE_ALT, text_color=INK_SUBTLE, border_width=1, border_color=BORDER, corner_radius=10, font=ctk.CTkFont("Segoe UI Variable Text", 12))
+        ctk.CTkLabel(body, text="Önizleme", anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).pack(fill="x", padx=10, pady=(14, 4))
+        self.preview = ctk.CTkTextbox(body, height=190, wrap="word", fg_color=SURFACE_ALT, text_color=INK_SUBTLE, border_width=1, border_color=BORDER, corner_radius=10, font=ui_font(12))
         self.preview.pack(fill="x", padx=10, pady=(0, 8))
         for variable in (self.start_var, self.end_var, self.lead_var):
             variable.trace_add("write", lambda *_: self._schedule_preview())
         self._render_preview()
-        # CTkScrollableFrame kurulurken update_idletasks çağırır; SafeModalToplevel
-        # etkinleştirmesi o anda, gövde kurulmadan çalışıp pencereyi başlık ve
-        # düğme boyuna sabitler. Kurulum bitince pencere içeriğe göre büyütülür.
-        self.after_idle(self._fit_to_content)
-
-    def _fit_to_content(self) -> None:
-        if not self.winfo_exists():
-            return
-        self.update_idletasks()
-        screen_width, screen_height = self.winfo_screenwidth(), self.winfo_screenheight()
-        # İstenen genişlik CTk ölçeğiyle büyütülür; aksi hâlde yedi gün kutusu kırpılır.
-        preferred = int(720 * ctk.ScalingTracker.get_widget_scaling(self._card))
-        width = min(max(self.winfo_reqwidth(), self.winfo_width(), preferred), max(320, screen_width - 16))
-        height = min(max(self.winfo_reqheight(), self.winfo_height()), max(320, screen_height - 96))
-        x = max(0, min(self.winfo_x(), screen_width - width))
-        y = max(0, min(self.winfo_y(), screen_height - 96 - height))
-        self.geometry(f"{width}x{height}+{x}+{y}")
+        self._bind_submit(self._save)
 
     def _add_slot_from_button(self) -> None:
         last = self.slot_rows[-1] if self.slot_rows else None
@@ -1399,7 +1625,7 @@ class ExamDialog(SafeModalToplevel):
         minutes = "40"
         if last is not None:
             try:
-                previous_start = time.fromisoformat(last[1].get().strip())
+                previous_start = parse_clock(last[1].get())
                 minutes = last[2].get().strip() or "40"
                 following = shift_time(previous_start, int(minutes) + 30)
                 suggestion = following.strftime("%H:%M") if following else suggestion
@@ -1418,9 +1644,9 @@ class ExamDialog(SafeModalToplevel):
         minutes_var = tk.StringVar(value=minutes)
         entry = (row, start_var, minutes_var)
         self.slot_rows.append(entry)
-        ctk.CTkLabel(row, text="Başlangıç (SS:DD)", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 11, "bold")).pack(side="left")
+        ctk.CTkLabel(row, text="Başlangıç (SS:DD)", text_color=MUTED, font=ui_font(12, "bold")).pack(side="left")
         ctk.CTkEntry(row, textvariable=start_var, width=80, height=34, corner_radius=8, fg_color=SURFACE, border_color=BORDER).pack(side="left", padx=(6, 14))
-        ctk.CTkLabel(row, text="Süre (dk)", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 11, "bold")).pack(side="left")
+        ctk.CTkLabel(row, text="Süre (dk)", text_color=MUTED, font=ui_font(12, "bold")).pack(side="left")
         ctk.CTkEntry(row, textvariable=minutes_var, width=64, height=34, corner_radius=8, fg_color=SURFACE, border_color=BORDER).pack(side="left", padx=(6, 14))
         _secondary_button(row, "Kaldır", lambda: self._remove_slot(entry), 80).pack(side="right")
         for variable in (start_var, minutes_var):
@@ -1448,14 +1674,14 @@ class ExamDialog(SafeModalToplevel):
         slots: list[ExamSlot] = []
         for index, (_frame, start_var, minutes_var) in enumerate(self.slot_rows, start=1):
             try:
-                slot_start = time.fromisoformat(start_var.get().strip())
+                slot_start = parse_clock(start_var.get())
             except ValueError:
                 raise ValueError(f"{index}. oturumun başlangıç saatini SS:DD biçiminde yazın.") from None
             try:
                 minutes = int(minutes_var.get().strip())
             except ValueError:
                 raise ValueError(f"{index}. oturumun süresini dakika olarak yazın.") from None
-            slots.append(ExamSlot(slot_start.replace(second=0, microsecond=0), minutes))
+            slots.append(ExamSlot(slot_start, minutes))
         try:
             lead = int(self.lead_var.get().strip() or "0")
         except ValueError:
@@ -1488,7 +1714,7 @@ class ExamDialog(SafeModalToplevel):
             )
             if first_day is None:
                 lines.append("")
-                lines.append("⚠ Seçili tarih aralığında seçili günlerden hiçbiri yok; sınav hiç çalmaz.")
+                lines.append("Dikkat: Seçili tarih aralığında seçili günlerden hiçbiri yok; sınav hiç çalmaz.")
             else:
                 windows = plan.windows()
                 base = self.weekly_lookup(first_day.weekday())
@@ -1504,7 +1730,7 @@ class ExamDialog(SafeModalToplevel):
                 else:
                     lines.append("  Yok — sınav saatlerinde programda zil bulunmuyor.")
         except ValueError as exc:
-            lines = [f"⚠ {exc}"]
+            lines = [str(exc)]
         self.preview.configure(state="normal")
         self.preview.delete("1.0", "end")
         self.preview.insert("1.0", "\n".join(lines))
@@ -1513,7 +1739,9 @@ class ExamDialog(SafeModalToplevel):
     def _save(self) -> None:
         try:
             name, start, end, plan = self._read_plan()
-            rule = DateRule(name, ExceptionKind.EXAM, start, end, exam_events(plan), exam_plan=plan)
+            if not any((start + timedelta(days=offset)).weekday() in plan.weekdays for offset in range(min(7, (end - start).days + 1))):
+                raise ValueError("Seçtiğiniz tarih aralığında işaretli sınav günlerinden hiçbiri yok; sınav hiç çalmazdı.")
+            rule = DateRule(name, ExceptionKind.EXAM, start, end, exam_events(plan), enabled=self.enabled, exam_plan=plan)
         except ValueError as exc:
             messagebox.showerror("Geçersiz sınav bilgisi", str(exc), parent=self)
             return
@@ -1521,7 +1749,8 @@ class ExamDialog(SafeModalToplevel):
         if conflicts:
             messagebox.showerror("Sınav saatleri çakışıyor", "\n\n".join(conflicts), parent=self)
             return
-        self.on_save(rule)
+        if self.on_save(rule) is False:
+            return
         self.destroy()
 
 
@@ -1577,7 +1806,6 @@ class ScheduleResetDialog(SafeModalToplevel):
         self.second_vars = self._session_vars(afternoon)
 
         page = ctk.CTkScrollableFrame(self, fg_color=CANVAS, corner_radius=0)
-        page.pack(fill="both", expand=True, padx=18, pady=(18, 0))
         card = ctk.CTkFrame(page, fg_color=SURFACE, corner_radius=18, border_width=1, border_color=BORDER)
         card.pack(fill="both", expand=True)
         _dialog_title(
@@ -1589,8 +1817,8 @@ class ScheduleResetDialog(SafeModalToplevel):
         top = ctk.CTkFrame(card, fg_color="transparent")
         top.pack(fill="x", padx=26, pady=(0, 4))
         top.grid_columnconfigure((0, 1), weight=1)
-        ctk.CTkLabel(top, text="Eğitim modeli", anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        ctk.CTkLabel(top, text="Hangi günler sıfırlansın?", anchor="w", text_color=INK_SUBTLE, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold")).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        ctk.CTkLabel(top, text="Eğitim modeli", anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ctk.CTkLabel(top, text="Hangi günler sıfırlansın?", anchor="w", text_color=INK_SUBTLE, font=ui_font(12, "bold")).grid(row=0, column=1, sticky="ew", padx=(6, 0))
         ctk.CTkComboBox(
             top, variable=self.mode_var, values=list(EDUCATION_MODES), state="readonly",
             height=42, corner_radius=10, fg_color=INPUT, border_color=BORDER,
@@ -1615,22 +1843,22 @@ class ScheduleResetDialog(SafeModalToplevel):
         ctk.CTkSwitch(
             student_row, text="Öğrenci / öğretmen zili ayrı çalsın",
             variable=self.student_bell_var, progress_color=TEAL, text_color=INK_SUBTLE,
-            font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"),
+            font=ui_font(12, "bold"),
         ).pack(side="left")
         ctk.CTkEntry(
             student_row, textvariable=self.student_bell_minutes_var, width=72, height=34,
             corner_radius=8, fg_color=INPUT, border_color=BORDER,
         ).pack(side="right")
-        ctk.CTkLabel(student_row, text="Öğrenci zili kaç dakika önce?", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 11, "bold")).pack(side="right", padx=(0, 10))
+        ctk.CTkLabel(student_row, text="Öğrenci zili kaç dakika önce?", text_color=MUTED, font=ui_font(12, "bold")).pack(side="right", padx=(0, 10))
         ctk.CTkSwitch(
             bells, text="Blok içi sınıf değişim zili çalsın", variable=self.block_bell_var,
             progress_color=TEAL, text_color=INK_SUBTLE,
-            font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"),
+            font=ui_font(12, "bold"),
         ).pack(anchor="w", padx=12, pady=(4, 6))
         ctk.CTkSwitch(
             bells, text="Elle eklenen anons ve tören olayları da silinsin",
             variable=self.clear_extras_var, progress_color=TEAL, text_color=INK_SUBTLE,
-            font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"),
+            font=ui_font(12, "bold"),
         ).pack(anchor="w", padx=12, pady=(0, 12))
 
         warning = ctk.CTkFrame(card, fg_color=WARNING_BG, corner_radius=12)
@@ -1638,15 +1866,16 @@ class ScheduleResetDialog(SafeModalToplevel):
         ctk.CTkLabel(
             warning,
             text=(
-                "⚠  Bu işlem geri alınamaz. Sıfırlanan günlerdeki elle düzeltilmiş "
+                "Bu işlem geri alınamaz. Sıfırlanan günlerdeki elle düzeltilmiş "
                 "ders saatleri de silinir; tatil ve tören kuralları korunur."
             ),
             text_color=WARNING_TEXT, justify="left", anchor="w", wraplength=600,
-            font=ctk.CTkFont("Segoe UI Variable Text", 12),
+            font=ui_font(12),
         ).pack(fill="x", padx=14, pady=12)
 
         buttons = ctk.CTkFrame(self, fg_color="transparent")
-        buttons.pack(fill="x", padx=18, pady=18)
+        buttons.pack(side="bottom", fill="x", padx=18, pady=18)
+        page.pack(fill="both", expand=True, padx=18, pady=(18, 0))
         _primary_button(buttons, "Sıfırla ve oluştur", self._save, 180).pack(side="right")
         _secondary_button(buttons, "Vazgeç", self.destroy, 110).pack(side="right", padx=(0, 10))
         self._render_mode()
@@ -1677,7 +1906,7 @@ class ScheduleResetDialog(SafeModalToplevel):
         card.pack(fill="x", padx=26, pady=(12, 0))
         header = ctk.CTkFrame(card, fg_color="transparent")
         header.pack(fill="x", padx=14, pady=(12, 2))
-        label = ctk.CTkLabel(header, text=title, anchor="w", text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 14, "bold"))
+        label = ctk.CTkLabel(header, text=title, anchor="w", text_color=INK, font=ui_font(14, "bold"))
         label.pack(side="left")
         card.title_label = label  # type: ignore[attr-defined]
         if with_suggestion:
@@ -1686,7 +1915,7 @@ class ScheduleResetDialog(SafeModalToplevel):
             ).pack(side="right")
         grid = ctk.CTkFrame(card, fg_color="transparent")
         grid.pack(fill="x", padx=9, pady=(4, 12))
-        grid.columnconfigure((0, 1, 2), weight=1)
+        grid.columnconfigure((0, 1), weight=1, uniform="alan")
         for index, (key, text) in enumerate((
             ("first_lesson", "İlk ders (SS:DD)"),
             ("lesson_count", "Ders sayısı"),
@@ -1694,11 +1923,11 @@ class ScheduleResetDialog(SafeModalToplevel):
             ("break_minutes", "Teneffüs (dk)"),
             ("lunch_after", "Uzun ara kaçıncı dersten sonra? (0 = yok)"),
             ("lunch_minutes", "Uzun ara (dk)"),
-            ("block_sizes", "Blok düzeni (ör. 2+2+1; normal ders için boş)"),
+            ("block_sizes", "Blok düzeni (ör. 2+2+1; blok yoksa boş)"),
         )):
             field = ctk.CTkFrame(grid, fg_color="transparent")
-            field.grid(row=index // 3, column=index % 3, sticky="ew", padx=5, pady=4)
-            ctk.CTkLabel(field, text=text, anchor="w", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 11, "bold")).pack(fill="x", pady=(0, 2))
+            field.grid(row=index // 2, column=index % 2, sticky="ew", padx=5, pady=4)
+            ctk.CTkLabel(field, text=text, anchor="w", text_color=MUTED, font=ui_font(12, "bold")).pack(fill="x", pady=(0, 2))
             ctk.CTkEntry(field, textvariable=variables[key], height=38, corner_radius=9, fg_color=INPUT, border_color=BORDER).pack(fill="x")
         return card
 
@@ -1749,6 +1978,10 @@ class ScheduleResetDialog(SafeModalToplevel):
             )
         except ValueError as exc:
             raise ValueError(f"{prefix}: sayısal alanlara yalnız tam sayı girin.") from exc
+        try:
+            session = replace(session, first_lesson=parse_clock(session.first_lesson).strftime("%H:%M"))
+        except ValueError as exc:
+            raise ValueError(f"{prefix}: {exc}") from None
         errors = session.validate(f"{prefix}: ")
         if errors:
             raise ValueError("\n".join(errors))
@@ -1757,7 +1990,8 @@ class ScheduleResetDialog(SafeModalToplevel):
     def _scope_days(self) -> tuple[tuple[int, ...], tuple[int, ...]]:
         scope = self.scope_var.get()
         if scope == self.SCOPE_WEEKDAYS:
-            return tuple(range(7)), (0, 1, 2, 3, 4)
+            # Yalnız seçilen günler silinir; cumartesi/pazar programı korunur.
+            return (0, 1, 2, 3, 4), (0, 1, 2, 3, 4)
         if scope == self.SCOPE_WEEK:
             return tuple(range(7)), tuple(range(7))
         return (self.weekday,), (self.weekday,)
@@ -1809,7 +2043,8 @@ class ScheduleResetDialog(SafeModalToplevel):
             parent=self,
         ):
             return
-        self.on_apply(clear_days, build_days, schedule, self.clear_extras_var.get())
+        if self.on_apply(clear_days, build_days, schedule, self.clear_extras_var.get()) is False:
+            return
         self.destroy()
 
 
@@ -1844,7 +2079,7 @@ class PanelPasswordDialog(SafeModalToplevel):
             "En az 10 karakter olmalı, yalnız rakamlardan oluşamaz. "
             "Parola bu bilgisayarda özetlenerek saklanır, hiçbir yere gönderilmez.",
         )
-        label_font = ctk.CTkFont("Segoe UI Variable Text", 12, "bold")
+        label_font = ui_font(12, "bold")
         ctk.CTkLabel(card, text="Yeni parola", text_color=INK_SUBTLE, anchor="w", font=label_font).pack(fill="x", padx=26)
         self.password_entry = ctk.CTkEntry(card, textvariable=self.password_var, show="●", height=44, corner_radius=10, fg_color=INPUT, border_color=BORDER)
         self.password_entry.pack(fill="x", padx=26, pady=(5, 12))
@@ -1859,7 +2094,7 @@ class PanelPasswordDialog(SafeModalToplevel):
             anchor="w",
             justify="left",
             wraplength=470,
-            font=ctk.CTkFont("Segoe UI Variable Text", 11),
+            font=ui_font(12),
         )
         self.message_label.pack(fill="x", padx=26, pady=(0, 12))
         buttons = ctk.CTkFrame(card, fg_color="transparent")
@@ -1868,7 +2103,7 @@ class PanelPasswordDialog(SafeModalToplevel):
         _primary_button(buttons, "Parolayı kaydet", self._save, 160).pack(side="right")
         _secondary_button(buttons, "Vazgeç", self.destroy, 100).pack(side="right", padx=(0, 10))
         self.bind("<Return>", lambda event: self._save())
-        self.password_entry.focus_set()
+        self._first_field = self.password_entry
 
     def _fill_suggestion(self) -> None:
         suggestion = self._suggest()
@@ -1938,7 +2173,7 @@ class RiskConsentDialog(SafeModalToplevel):
             border_width=1,
             border_color=BORDER,
             corner_radius=12,
-            font=ctk.CTkFont("Segoe UI Variable Text", 13),
+            font=ui_font(13),
         )
         self.text_box.grid(row=1, column=0, sticky="nsew", padx=26, pady=(0, 10))
         items = tuple(getattr(notice, "items", ()))
@@ -1950,7 +2185,7 @@ class RiskConsentDialog(SafeModalToplevel):
         footer_frame = ctk.CTkFrame(card, fg_color="transparent")
         footer_frame.grid(row=2, column=0, sticky="ew", padx=26, pady=(0, 22))
         if footer:
-            ctk.CTkLabel(footer_frame, text=footer, anchor="w", justify="left", wraplength=560, text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 11)).pack(fill="x", pady=(0, 8))
+            ctk.CTkLabel(footer_frame, text=footer, anchor="w", justify="left", wraplength=560, text_color=MUTED, font=ui_font(12)).pack(fill="x", pady=(0, 8))
         self.consent_box: ctk.CTkCheckBox | None = None
         self.accept_button: ctk.CTkButton | None = None
         if read_only:
@@ -1964,7 +2199,7 @@ class RiskConsentDialog(SafeModalToplevel):
                 text_color=INK,
                 fg_color=TEAL,
                 hover_color=TEAL_HOVER,
-                font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"),
+                font=ui_font(12, "bold"),
             )
             self.consent_box.pack(anchor="w", pady=(0, 10))
             buttons = ctk.CTkFrame(footer_frame, fg_color="transparent")
@@ -2030,8 +2265,8 @@ class PanelSettingsDialog(SafeModalToplevel):
         self.port_var = tk.StringVar()
         self.scope_var = tk.StringVar(value=SCOPE_LOCAL)
         self.interface_var = tk.StringVar()
-        label_font = ctk.CTkFont("Segoe UI Variable Text", 12, "bold")
-        small_font = ctk.CTkFont("Segoe UI Variable Text", 11)
+        label_font = ui_font(12, "bold")
+        small_font = ui_font(12)
         card = _dialog_card(self, 760, 700)
         card.grid_rowconfigure(1, weight=1)
         header = ctk.CTkFrame(card, fg_color="transparent")
@@ -2049,20 +2284,20 @@ class PanelSettingsDialog(SafeModalToplevel):
 
         status_card = ctk.CTkFrame(body, fg_color=SURFACE_ALT, corner_radius=12)
         status_card.pack(fill="x", padx=12, pady=(0, 10))
-        self.status_label = ctk.CTkLabel(status_card, text="", anchor="w", justify="left", wraplength=600, text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold"))
+        self.status_label = ctk.CTkLabel(status_card, text="", anchor="w", justify="left", wraplength=600, text_color=INK, font=ui_font(13, "bold"))
         self.status_label.pack(fill="x", padx=14, pady=(12, 2))
-        self.detail_label = ctk.CTkLabel(status_card, text="", anchor="w", justify="left", wraplength=600, text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12))
+        self.detail_label = ctk.CTkLabel(status_card, text="", anchor="w", justify="left", wraplength=600, text_color=MUTED, font=ui_font(12))
         self.detail_label.pack(fill="x", padx=14, pady=(0, 12))
         # Parola yokken "Paneli aç" devre dışıdır; nedeni ilk ekranda görünür olmalı
         # (parola satırı kaydırma alanının altındadır).
-        self.password_hint = ctk.CTkLabel(status_card, text=PASSWORD_REQUIRED_HINT, anchor="w", justify="left", wraplength=600, text_color=WARNING_TEXT, font=ctk.CTkFont("Segoe UI Variable Text", 12, "bold"))
+        self.password_hint = ctk.CTkLabel(status_card, text=PASSWORD_REQUIRED_HINT, anchor="w", justify="left", wraplength=600, text_color=WARNING_TEXT, font=ui_font(12, "bold"))
 
         address_row = ctk.CTkFrame(body, fg_color="transparent")
         address_row.pack(fill="x", padx=12, pady=(0, 2))
         ctk.CTkLabel(address_row, text="Panel adresi", width=110, anchor="w", text_color=INK_SUBTLE, font=label_font).pack(side="left")
         # Salt okunur giriş kutusu: adres fareyle de seçilip kopyalanabilir.
         self.address_var = tk.StringVar()
-        self.address_entry = ctk.CTkEntry(address_row, textvariable=self.address_var, state="readonly", height=38, corner_radius=10, fg_color=INPUT, border_color=BORDER, font=ctk.CTkFont("Consolas", 13))
+        self.address_entry = ctk.CTkEntry(address_row, textvariable=self.address_var, state="readonly", height=38, corner_radius=10, fg_color=INPUT, border_color=BORDER, font=mono_font(13))
         self.address_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
         self.copy_button = _secondary_button(address_row, "Kopyala", self._copy_address, 96)
         self.copy_button.pack(side="right")
@@ -2072,7 +2307,7 @@ class PanelSettingsDialog(SafeModalToplevel):
         # --- Erişim kapsamı (K1) ---
         scope_card = ctk.CTkFrame(body, fg_color=SURFACE_ALT, corner_radius=12)
         scope_card.pack(fill="x", padx=12, pady=(0, 10))
-        ctk.CTkLabel(scope_card, text="Panele kimler ulaşabilir?", anchor="w", text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold")).pack(fill="x", padx=14, pady=(12, 4))
+        ctk.CTkLabel(scope_card, text="Panele kimler ulaşabilir?", anchor="w", text_color=INK, font=ui_font(13, "bold")).pack(fill="x", padx=14, pady=(12, 4))
         self.scope_buttons: dict[str, ctk.CTkRadioButton] = {}
         for code, label, description in SCOPE_OPTIONS:
             radio = ctk.CTkRadioButton(scope_card, text=label, value=code, variable=self.scope_var, command=self._render_scope_fields, text_color=INK, fg_color=TEAL, hover_color=TEAL_HOVER, font=label_font)
@@ -2089,7 +2324,7 @@ class PanelSettingsDialog(SafeModalToplevel):
         self.interface_note.pack(fill="x", padx=14, pady=(2, 0))
         self.allowlist_title = ctk.CTkLabel(scope_card, text=ALLOWLIST_TITLE, anchor="w", justify="left", wraplength=600, text_color=INK_SUBTLE, font=label_font)
         self.allowlist_title.pack(fill="x", padx=14, pady=(10, 0))
-        self.allowlist_box = ctk.CTkTextbox(scope_card, height=84, wrap="none", fg_color=INPUT, text_color=INK, border_width=1, border_color=BORDER, corner_radius=10, font=ctk.CTkFont("Consolas", 13))
+        self.allowlist_box = ctk.CTkTextbox(scope_card, height=84, wrap="none", fg_color=INPUT, text_color=INK, border_width=1, border_color=BORDER, corner_radius=10, font=mono_font(13))
         self.allowlist_box.pack(fill="x", padx=14, pady=(4, 0))
         self.allowlist_hint = ctk.CTkLabel(scope_card, text=ALLOWLIST_HINT, anchor="w", justify="left", wraplength=600, text_color=MUTED, font=small_font)
         self.allowlist_hint.pack(fill="x", padx=14, pady=(2, 0))
@@ -2107,8 +2342,8 @@ class PanelSettingsDialog(SafeModalToplevel):
         # --- Güvenlik duvarı (K7) ---
         firewall_card = ctk.CTkFrame(body, fg_color=SURFACE_ALT, corner_radius=12)
         firewall_card.pack(fill="x", padx=12, pady=(0, 10))
-        ctk.CTkLabel(firewall_card, text="Güvenlik duvarı", anchor="w", text_color=INK, font=ctk.CTkFont("Segoe UI Variable Text", 13, "bold")).pack(fill="x", padx=14, pady=(12, 2))
-        self.firewall_label = ctk.CTkLabel(firewall_card, text="Güvenlik duvarı kuralı denetleniyor…", anchor="w", justify="left", wraplength=600, text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12))
+        ctk.CTkLabel(firewall_card, text="Güvenlik duvarı", anchor="w", text_color=INK, font=ui_font(13, "bold")).pack(fill="x", padx=14, pady=(12, 2))
+        self.firewall_label = ctk.CTkLabel(firewall_card, text="Güvenlik duvarı kuralı denetleniyor…", anchor="w", justify="left", wraplength=600, text_color=MUTED, font=ui_font(12))
         self.firewall_label.pack(fill="x", padx=14, pady=(0, 6))
         firewall_buttons = ctk.CTkFrame(firewall_card, fg_color="transparent")
         firewall_buttons.pack(fill="x", padx=14, pady=(0, 4))
@@ -2132,7 +2367,7 @@ class PanelSettingsDialog(SafeModalToplevel):
         password_row = ctk.CTkFrame(body, fg_color="transparent")
         password_row.pack(fill="x", padx=12, pady=(0, 10))
         ctk.CTkLabel(password_row, text="Panel parolası", width=110, anchor="w", text_color=INK_SUBTLE, font=label_font).pack(side="left")
-        self.password_label = ctk.CTkLabel(password_row, text="", anchor="w", text_color=MUTED, font=ctk.CTkFont("Segoe UI Variable Text", 12))
+        self.password_label = ctk.CTkLabel(password_row, text="", anchor="w", text_color=MUTED, font=ui_font(12))
         self.password_label.pack(side="left", fill="x", expand=True)
         self.password_button = _secondary_button(password_row, "Parola belirle", self._change_password, 150)
         self.password_button.pack(side="right")
@@ -2532,7 +2767,7 @@ class PanelSettingsDialog(SafeModalToplevel):
         header = ctk.CTkFrame(card, fg_color="transparent")
         header.grid(row=0, column=0, sticky="ew")
         _dialog_title(header, "Güvenlik duvarı yönergesi", "Okul Zili bu bilgisayarda güvenlik duvarına dokunmaz; komutu bilgisayarın yöneticisi çalıştırır.")
-        box = ctk.CTkTextbox(card, wrap="word", fg_color=SURFACE_ALT, text_color=INK, border_width=1, border_color=BORDER, corner_radius=12, font=ctk.CTkFont("Consolas", 12))
+        box = ctk.CTkTextbox(card, wrap="word", fg_color=SURFACE_ALT, text_color=INK, border_width=1, border_color=BORDER, corner_radius=12, font=mono_font(12))
         box.grid(row=1, column=0, sticky="nsew", padx=26, pady=(0, 10))
         box.insert("end", guide)
         box.configure(state="disabled")

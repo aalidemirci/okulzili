@@ -380,7 +380,7 @@ class PackagingDefinitionTests(unittest.TestCase):
         self.assertIn("Name=Okul Zili", menu)
         self.assertIn("Icon=okul-zili", menu)
         self.assertIn("X-GNOME-Autostart-enabled=true", autostart)
-        self.assertIn("pipewire-bin | pulseaudio-utils | alsa-utils", control)
+        self.assertIn("pulseaudio-utils | pipewire-bin | alsa-utils", control)
         verifier = (ROOT / "tools" / "verify-linux-install.sh").read_text(
             encoding="utf-8"
         )
@@ -399,7 +399,7 @@ class PackagingDefinitionTests(unittest.TestCase):
             self.assertIn(f'vendor/{name}"', build_script)
             self.assertTrue((ROOT / "vendor" / name / "__init__.py").is_file())
         self.assertIn(
-            "import okul_zili, tkinter, PIL, pystray, six, customtkinter, darkdetect, packaging",
+            "import okul_zili, tkinter, PIL.ImageTk, pystray, six, customtkinter, darkdetect, packaging",
             verifier,
         )
         # D10: gömülü kütüphaneler sistemin dist-packages dizinine yazılmaz;

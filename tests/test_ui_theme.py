@@ -6,9 +6,9 @@ import tempfile
 import tkinter as tk
 import unittest
 
-import customtkinter as ctk
 
 from okul_zili.app import OkulZiliApp
+from okul_zili.toolkit import ctk
 from okul_zili.ui_theme import (
     DISPLAY_FONT_FAMILY,
     MONO_FONT_FAMILY,

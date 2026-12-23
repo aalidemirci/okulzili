@@ -37,6 +37,9 @@ def analyze_lines(lines: Iterable[str]) -> PilotReport:
         except (TypeError, ValueError):
             malformed += 1
             continue
+        if not isinstance(item, dict):
+            malformed += 1
+            continue
         if item.get("olay") != "zil_sonucu" or not item.get("olay_kimligi"):
             continue
         event_id = str(item["olay_kimligi"])
@@ -70,8 +73,9 @@ def analyze_files(paths: Iterable[Path]) -> PilotReport:
     lines: list[str] = []
     for path in paths:
         # errors="replace": yarım yazılmış günlük tüm haftalık analizi düşürmesin;
-        # bozuk satırlar zaten malformed_lines sayacına düşer.
-        lines.extend(path.read_text(encoding="utf-8", errors="replace").splitlines())
+        # bozuk satırlar zaten malformed_lines sayacına düşer. splitlines() değil
+        # split("\n"): kayıt metnindeki U+2028 gibi ayırıcılar satırı bölmesin.
+        lines.extend(path.read_text(encoding="utf-8", errors="replace").split("\n"))
     return analyze_lines(lines)
 
 

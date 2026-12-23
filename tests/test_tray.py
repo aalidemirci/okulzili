@@ -316,7 +316,7 @@ class TrayGlibPumpTests(unittest.TestCase):
         scheduled: list = []
         tray = self._start("pystray._appindicator", context, scheduled)
         context.fail = True
-        with self.assertLogs("okul_zili", level="ERROR") as logs:
+        with self.assertLogs("okul_zili", level="INFO") as logs:
             for _ in range(3):
                 _interval, tick = scheduled.pop()
                 tick()

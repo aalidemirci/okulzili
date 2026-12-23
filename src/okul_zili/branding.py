@@ -50,5 +50,5 @@ def apply_window_icon(window: tk.Misc) -> tk.PhotoImage | None:
 def load_brand_image(size: int | None = None) -> Image.Image:
     image = Image.open(APP_ICON_PATH).convert("RGBA")
     if size is not None:
-        image = image.resize((size, size), Image.Resampling.LANCZOS)
+        image = image.resize((size, size), Image.LANCZOS)
     return image

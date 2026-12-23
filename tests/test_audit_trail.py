@@ -826,5 +826,23 @@ class DetailPreservationTests(TrailTestCase):
         self.assertTrue(code.startswith("adres_yok,neden="), code)
 
 
+class RepeatSummaryFailureTests(TrailTestCase):
+    def test_summary_survives_a_full_disk(self) -> None:
+        trail = AuditTrail(self.data_dir, on_warning=self.warnings.append, clock=lambda: STAMP, repeat_limit=1)
+        for _ in range(4):
+            trail.record("panel_giris_hatali", istemci="10.0.0.5")
+        with mock.patch.object(trail, "_write_locked", side_effect=OSError("disk dolu")):
+            self.assertEqual(0, trail.flush_repeats())
+        self.assertEqual(1, trail.flush_repeats())
+        self.assertEqual(0, trail.flush_repeats())
+
+    def test_failed_record_is_not_counted_as_written(self) -> None:
+        trail = AuditTrail(self.data_dir, on_warning=self.warnings.append, clock=lambda: STAMP, repeat_limit=1)
+        with mock.patch.object(trail, "_write_locked", side_effect=OSError("disk dolu")):
+            self.assertFalse(trail.record("panel_giris_hatali", istemci="10.0.0.5"))
+        # Sınır 1'dir; yazılamayan deneme hakkı tüketseydi bu kayıt bastırılırdı.
+        self.assertTrue(trail.record("panel_giris_hatali", istemci="10.0.0.5"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 
 from .domain import (
     CURRENT_SCHEMA_VERSION,
@@ -10,18 +10,18 @@ from .domain import (
     EventType,
     SchoolConfig,
     SessionSchedule,
+    parse_clock,
     sort_specs,
 )
 
 
 def _parse_clock(value: str) -> datetime:
-    """"08:20" ya da "08:20:00" biçimindeki saati sabit bir güne bağlar.
+    """"08:20" biçimindeki saati sabit bir güne bağlar.
 
-    ``time.fromisoformat`` her ikisini de kabul eder; domain doğrulaması da
-    aynı ayrıştırıcıyı kullandığından "geçerli sayılıp üretimde patlayan"
-    saat kalmaz (6.7).
+    Domain doğrulaması da aynı ayrıştırıcıyı (``parse_clock``) kullandığından
+    "geçerli sayılıp üretimde patlayan" saat kalmaz (6.7).
     """
-    return datetime.combine(date(1900, 1, 1), time.fromisoformat(value.strip()))
+    return datetime.combine(date(1900, 1, 1), parse_clock(value))
 
 
 def _event(at: datetime, event_type: EventType, label: str, sound_id: str) -> EventSpec:

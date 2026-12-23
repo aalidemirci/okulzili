@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from okul_zili.academic_defaults import academic_calendar_template
 from okul_zili.calendar_engine import CalendarEngine
 from okul_zili.defaults import default_config
 from okul_zili.domain import DateRule, EventSpec, EventType, ExceptionKind
@@ -234,6 +235,24 @@ class FirewallCheckTests(unittest.TestCase):
             with self.subTest(gorunum=repr(broken)):
                 check = firewall_check(broken)
                 self.assertEqual(("panel_firewall", "uyarı"), (check.key, check.level))
+
+
+class ReligiousHolidayCheckTests(unittest.TestCase):
+    def _level(self, **changes: object) -> tuple[str, str]:
+        calendar = replace(academic_calendar_template(2026), **changes)
+        config = replace(default_config(), academic_calendar=calendar)
+        root = Path(".")
+        result = PreflightService(config, CalendarEngine(config), MockAudioBackend(), root, root)._academic_calendar_check(date(2026, 10, 1))
+        return result.level, result.detail
+
+    def test_missing_dates_warn_because_bells_would_ring(self) -> None:
+        level, message = self._level(ramadan_start=None, ramadan_end=None)
+        self.assertEqual("uyarı", level)
+        self.assertIn("Ramazan Bayramı", message)
+        self.assertNotIn("Kurban", message)
+
+    def test_complete_calendar_is_fine(self) -> None:
+        self.assertEqual("iyi", self._level()[0])
 
 
 if __name__ == "__main__":

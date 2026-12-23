@@ -12,7 +12,7 @@ from okul_zili.defaults import (
     generate_from_day_schedule,
     set_preparation_bells,
 )
-from okul_zili.domain import DaySchedule, EventSpec, EventType, sort_specs
+from okul_zili.domain import DaySchedule, EventSpec, EventType, parse_clock, sort_specs
 
 
 class DefaultScheduleTests(unittest.TestCase):
@@ -258,6 +258,20 @@ class DefaultScheduleTests(unittest.TestCase):
         # Sabah oturumu 5, öğleden sonra 3 dakika öne çekilmeli.
         self.assertIn(("sabah", time(7, 55)), preparations)
         self.assertIn(("ogle", time(12, 57)), preparations)
+
+
+class ClockTextTests(unittest.TestCase):
+    """"08.20" Türkiye'de yaygın yazımdır; 08:00:12 sayılırsa zil 20 dakika erken çalar."""
+
+    def test_accepted_spellings(self) -> None:
+        for text in ("08:20", "8:20", "08.20", " 08:20 "):
+            with self.subTest(text):
+                self.assertEqual(time(8, 20), parse_clock(text))
+
+    def test_everything_else_is_refused(self) -> None:
+        for text in ("", "8", "0820", "24:00", "08:60", "08:20:30", "08,20", "sekiz"):
+            with self.subTest(text), self.assertRaises(ValueError):
+                parse_clock(text)
 
 
 if __name__ == "__main__":

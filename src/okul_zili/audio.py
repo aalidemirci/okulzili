@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from array import array
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import io
@@ -15,7 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time as time_module
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Iterator
 import uuid
 import wave
 import ctypes
@@ -119,12 +120,28 @@ def _data_chunk_span(path: Path) -> tuple[int, int] | None:
             stream.seek(size + (size & 1), os.SEEK_CUR)
 
 
+@contextmanager
+def open_wave_reader(path: Path) -> Iterator[wave.Wave_read]:
+    """``wave.open`` okuyucusu; bozuk dosyada her zaman ``wave.Error`` yükseltir.
+
+    Parça boyutu dosyanın sonunu aşan WAV'da standart modül çıplak
+    ``RuntimeError`` verir; yakalanmasa tek bozuk ses dosyası sistem denetimini
+    ve zil çalma iş parçacığını düşürürdü.
+    """
+    try:
+        source = wave.open(str(path), "rb")
+    except RuntimeError as exc:
+        raise wave.Error("bozuk parça boyutu") from exc
+    with source:
+        yield source
+
+
 def inspect_wave(path: Path) -> WaveInfo:
     """WAV başlığını okur ve gerçek veri boyutunu dosya boyutundan hesaplar.
 
     Çözümlenemeyen dosyada ``wave.Error``/``EOFError``/``OSError`` yükseltir.
     """
-    with wave.open(str(path), "rb") as source:
+    with open_wave_reader(path) as source:
         channels = source.getnchannels()
         sample_width = source.getsampwidth()
         sample_rate = source.getframerate()
@@ -300,6 +317,12 @@ def playback_timeout_seconds(path: Path) -> float:
 
 class PlatformAudioBackend(AudioBackend):
     PIPEWIRE_DEFAULT = "PipeWire varsayılan çıkış"
+    # paplay hem PulseAudio'da hem PipeWire'da çalışır. pw-play yalnız PipeWire
+    # sunucusuyla ses verir; komutun kurulu olması sunucunun çalıştığı anlamına
+    # gelmez (Pardus'ta ikisi yan yana kurulu olabilir). Biri açılamazsa
+    # sıradaki denenir.
+    LINUX_PLAYERS = ("paplay", "pw-play", "aplay")
+    PLAYER_RETRY_SECONDS = 3.0
 
     def __init__(self) -> None:
         self.system = platform.system().lower()
@@ -387,15 +410,25 @@ class PlatformAudioBackend(AudioBackend):
                 continue
             if result.returncode == 0:
                 names = []
+                silent_only = False
                 for line in result.stdout.splitlines():
                     stripped = line.strip()
                     if not stripped or stripped.startswith(("null", "sysdefault")):
                         continue
                     if command[0] == "aplay" and line[:1].isspace():
                         continue
-                    names.append(stripped.split("\t")[1] if "\t" in stripped else stripped)
+                    name = stripped.split("\t")[1] if "\t" in stripped else stripped
+                    if name == "auto_null":
+                        # Ses kartı yokken ses sunucusunun açtığı "sahte çıkış":
+                        # çalmış görünür ama duyulmaz. Aygıt sayılmaz ki sistem
+                        # kontrolü uyarı versin.
+                        silent_only = True
+                        continue
+                    names.append(name)
                 if names:
                     return tuple(dict.fromkeys(names))
+                if silent_only:
+                    return ()
         if shutil.which("pw-play"):
             return (PlatformAudioBackend.PIPEWIRE_DEFAULT,)
         return ()
@@ -437,7 +470,7 @@ class PlatformAudioBackend(AudioBackend):
         return result == 0
 
     def _play_windows_wave(self, path: Path, device_id: str) -> None:
-        with wave.open(str(path), "rb") as source:
+        with open_wave_reader(path) as source:
             if source.getcomptype() != "NONE":
                 raise AudioError("Yalnızca sıkıştırılmamış PCM WAV dosyaları desteklenir.")
             channels = source.getnchannels()
@@ -578,17 +611,31 @@ class PlatformAudioBackend(AudioBackend):
         if self.system == "windows":
             self._play_windows_wave(path, device_id)
             return
-        command = next(
-            (candidate for candidate in ("pw-play", "paplay", "aplay") if shutil.which(candidate)),
-            None,
-        )
-        if command is None:
+        players = [name for name in self.LINUX_PLAYERS if shutil.which(name)]
+        if not players:
             raise AudioError("Desteklenen Linux ses oynatıcısı bulunamadı.")
-        arguments = [command]
+        failures: list[str] = []
+        for player in players:
+            started = time_module.monotonic()
+            try:
+                self._run_linux_player(player, path, device_id)
+                return
+            except PlaybackStopped:
+                raise
+            except (AudioError, OSError) as exc:
+                failures.append(f"{player}: {exc}")
+                if time_module.monotonic() - started > self.PLAYER_RETRY_SECONDS:
+                    # Ses bir süre çaldıktan sonra kesildi; baştan çalmak
+                    # aynı zili iki kez duyurur.
+                    break
+        raise AudioError("; ".join(failures))
+
+    def _run_linux_player(self, player: str, path: Path, device_id: str) -> None:
+        arguments = [player]
         if device_id not in ("varsayilan", self.PIPEWIRE_DEFAULT):
-            if command == "pw-play":
+            if player == "pw-play":
                 arguments.extend(("--target", device_id))
-            elif command == "paplay":
+            elif player == "paplay":
                 arguments.extend(("--device", device_id))
             else:
                 arguments.extend(("-D", device_id))
@@ -612,6 +659,10 @@ class PlatformAudioBackend(AudioBackend):
                     process.kill()
                     raise AudioError("Ses oynatma zaman aşımına uğradı.")
             _, stderr = process.communicate()
+            if self._stop_requested.is_set():
+                # stop_playback süreci döngüden önce sonlandırmış olabilir; bu
+                # bir oynatıcı hatası değildir, sıradaki oynatıcı denenmez.
+                raise PlaybackStopped("Ses kullanıcı tarafından durduruldu.")
             if process.returncode:
                 raise AudioError(stderr.strip() or "Ses oynatılamadı.")
         finally:
@@ -782,7 +833,7 @@ class PlaybackManager:
 
     @staticmethod
     def _read_pcm16(path: Path) -> tuple[object, array]:
-        with wave.open(str(path), "rb") as source:
+        with open_wave_reader(path) as source:
             if source.getcomptype() != "NONE" or source.getsampwidth() != 2:
                 raise AudioError("Ses düzeyi ayarı yalnızca PCM16 WAV dosyalarında kullanılabilir.")
             parameters = source.getparams()
@@ -802,13 +853,20 @@ class PlaybackManager:
             # burada aranırsa 96 kHz ya da çok kanallı kaynağın kopyası hiç
             # "geçerli" sayılmaz ve her zilde yeniden ölçeklenirdi (D5).
             if cached.is_file() and validate_wave(cached, strict=False)[0]:
+                # Kullanılan kopya yaşlanıp açılıştaki temizlikte silinmesin;
+                # yoksa ayda bir ilk zil ölçekleme süresi kadar gecikirdi.
+                try:
+                    if time_module.time() - cached.stat().st_mtime > 86_400:
+                        os.utime(cached)
+                except OSError:
+                    pass
                 return cached
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             unique = uuid.uuid4().hex
             converted: Path | None = None
             temporary = cached.with_name(f".{cached.name}.{unique}.yeni")
             try:
-                with wave.open(str(path), "rb") as probe:
+                with open_wave_reader(path) as probe:
                     is_pcm16 = probe.getcomptype() == "NONE" and probe.getsampwidth() == 2
                 if is_pcm16:
                     parameters, samples = self._read_pcm16(path)
@@ -851,7 +909,7 @@ class PlaybackManager:
                 if validate_wave(path, strict=False)[0]:
                     self._volume_adjusted_copy(path, volume_percent)
                     prepared += 1
-            except (OSError, AudioError, wave.Error, EOFError):
+            except (OSError, AudioError, wave.Error, EOFError, struct.error, ValueError):
                 continue
         self.prune_volume_cache()
         return prepared

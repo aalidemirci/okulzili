@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from okul_zili.auth import AuthRepository, LoginThrottle, is_action_allowed
 
@@ -101,6 +102,17 @@ class AuthTests(unittest.TestCase):
         self.assertFalse(is_action_allowed("nobetci", "yapilandir"))
         self.assertFalse(is_action_allowed("nobetci", "kapat"))
         self.assertFalse(is_action_allowed("goruntuleme", "gunluk_eylem"))
+
+
+class PinSaveFailureTests(unittest.TestCase):
+    def test_unsaved_pin_does_not_stay_in_memory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            auth = AuthRepository(Path(directory) / "profiller.json")
+            auth.set_pin("yonetici", "482613")
+            with mock.patch.object(auth, "_save", side_effect=OSError("disk dolu")), self.assertRaises(OSError):
+                auth.set_pin("yonetici", "917354")
+            self.assertTrue(auth.verify("yonetici", "482613"))
+            self.assertFalse(auth.verify("yonetici", "917354"))
 
 
 if __name__ == "__main__":

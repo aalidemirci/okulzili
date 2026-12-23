@@ -398,24 +398,46 @@ def _countdown(seconds: float) -> str:
     return f"{total // 3600} sa {(total % 3600) // 60} dk sonra"
 
 
+_WEEKDAY_NAMES = ("Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar")
+
+
+def _when(moment: datetime, now: datetime | None) -> str:
+    """Zilin saati; bugün değilse günüyle: "yarın 08:18", "Pazartesi 08:18", "04.01.2027 08:18"."""
+    text = moment.strftime("%H:%M")
+    if now is None:
+        return moment.strftime("%d.%m.%Y %H:%M")
+    days = (moment.date() - now.date()).days
+    if days == 0:
+        return text
+    if days == 1:
+        return f"yarın {text}"
+    if 1 < days < 7:
+        return f"{_WEEKDAY_NAMES[moment.weekday()]} {text}"
+    return moment.strftime("%d.%m.%Y %H:%M")
+
+
+def _next_view(status: StatusSnapshot, now: datetime | None) -> dict[str, str]:
+    """Sıradaki zil: adı, saati ve kalan süre (çalmayacaksa bunun nedeni)."""
+    moment = _parse_time(status.next_event_time)
+    if moment is None:
+        return {"saat": "—", "ad": "Yaklaşan zil yok.", "sure": ""}
+    # Geri sayım "zil çalacak" demektir; çalmayacak zil için gösterilmez.
+    if status.paused:
+        remaining = "çalmayacak (ziller duraklatıldı)"
+    elif status.muted_today and (now is None or moment.date() == now.date()):
+        remaining = "çalmayacak (bugün sessizde)"
+    else:
+        remaining = _countdown((moment - now).total_seconds()) if now is not None else ""
+    return {"saat": _when(moment, now), "ad": status.next_event_label or "Zil", "sure": remaining}
+
+
 def _view(status: StatusSnapshot) -> dict[str, Any]:
     """Durum anlık görüntüsünden ekranda gösterilecek düz (kaçışsız) metinler."""
     now = _parse_time(status.server_time)
     clock_text = now.strftime("%d.%m.%Y %H:%M:%S") if now is not None else "bilinmiyor"
 
-    next_time = _parse_time(status.next_event_time)
-    if next_time is None:
-        next_text = "Yaklaşan zil yok."
-    else:
-        when = next_time.strftime("%H:%M")
-        if now is not None and next_time.date() != now.date():
-            when = next_time.strftime("%d.%m.%Y %H:%M")
-        next_text = f"{status.next_event_label or 'Zil'} — {when}"
-        if now is not None:
-            next_text += f" ({_countdown((next_time - now).total_seconds())})"
-
     if status.playing_label is None:
-        playing_text = "Çalan ses yok."
+        playing_text = "Teneffüs müziği" if status.music_playing else "Çalan ses yok."
     else:
         source = _SOURCE_TEXT.get(str(status.playing_source), "bilinmeyen kaynak")
         playing_text = f"{status.playing_label} · {source}"
@@ -425,7 +447,7 @@ def _view(status: StatusSnapshot) -> dict[str, Any]:
 
     badges: list[dict[str, str]] = []
     if status.muted_today:
-        badges.append({"tur": "uyari", "metin": "Bugün zil çalma: AÇIK"})
+        badges.append({"tur": "uyari", "metin": "Bugün ziller sessizde"})
     if status.paused:
         badges.append(
             {"tur": "uyari", "metin": "Ziller duraklatılmış (zil bilgisayarından sürdürülür)"}
@@ -447,7 +469,7 @@ def _view(status: StatusSnapshot) -> dict[str, Any]:
     ]
     return {
         "saat": clock_text,
-        "sonraki": next_text,
+        "sonraki": _next_view(status, now),
         "calan": playing_text,
         "rozetler": badges,
         "erteleme": deferral_text,
@@ -457,8 +479,9 @@ def _view(status: StatusSnapshot) -> dict[str, Any]:
             "izinli": bool(getattr(status, "ring_allowed", True)),
             "neden": str(getattr(status, "ring_blocked_reason", None) or ""),
         },
-        # “Bugün zil çalma”yı zil bilgisayarı açtıysa panelden kaldırılamaz (K10).
+        # Sessize almayı zil bilgisayarı açtıysa panelden kaldırılamaz (K10).
         "sustur": {
+            "acik": bool(status.muted_today),
             "kaldirilabilir": bool(getattr(status, "unmute_allowed", True)),
             "neden": (
                 "" if bool(getattr(status, "unmute_allowed", True)) else UNMUTE_REFUSED_MESSAGE
@@ -473,6 +496,7 @@ def _page(title: str, body: str, *, script: bool = False) -> bytes:
     return (
         '<!doctype html>\n<html lang="tr"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="color-scheme" content="light dark">'
         f"<title>{title}</title>"
         '<link rel="stylesheet" href="/panel.css"></head>'
         f"<body><main>{body}</main>{script_tag}</body></html>\n"
@@ -491,10 +515,11 @@ def _login_page(message: str | None, wait_seconds: int) -> bytes:
     """Giriş sayfası: okul adı, sürüm ya da durum içermez; yalnız parola alanı."""
     notes = ""
     if message:
-        notes += f'<p class="ileti ileti-ret">{_e(message)}</p>'
+        kind = "ileti-tamam" if message == _LOGIN_MESSAGES["cikis"] else "ileti-ret"
+        notes += f'<p class="ileti {kind}" role="alert">{_e(message)}</p>'
     if wait_seconds > 0:
         notes += (
-            f'<p class="ileti ileti-ret">Yeniden denemeden önce {_e(wait_seconds)} '
+            f'<p class="ileti ileti-ret" role="alert">Yeniden denemeden önce {_e(wait_seconds)} '
             "saniye bekleyin.</p>"
         )
     body = (
@@ -563,36 +588,45 @@ def _panel_page(
     notices = "".join(f"<li>{_e(line)}</li>" for line in view["bildirimler"]) or (
         "<li>Bildirim yok.</li>"
     )
+    upcoming = view["sonraki"]
+    # Yalnız o an işe yarayan düğme görünür; sayfa betiksiz de doğru açılır.
+    mute_hidden = " hidden" if view["sustur"]["acik"] else ""
+    unmute_hidden = "" if view["sustur"]["acik"] else " hidden"
     body = (
-        f'<div class="ust"><h1>{_e(status.school_name)}</h1>'
+        f'<header class="ust"><h1>{_e(status.school_name)}</h1>'
         f'<form method="post" action="/cikis">{_hidden(csrf)}'
-        '<button class="ikincil">Çıkış</button></form></div>'
+        '<button class="ikincil kucuk" data-acik>Çıkış</button></form></header>'
         '<div id="baglanti" class="uyari-buyuk" role="alert" hidden>'
         "Zil bilgisayarına ulaşılamıyor. Bu sayfadaki bilgiler eski olabilir.</div>"
         f"{flash_html}"
-        '<section class="kart">'
-        f'<p>Zil bilgisayarının saati: <strong id="saat">{_e(view["saat"])}</strong></p>'
-        f'<p>Sıradaki zil: <strong id="sonraki">{_e(view["sonraki"])}</strong></p>'
-        f'<p>Şu anda çalan: <strong id="calan">{_e(view["calan"])}</strong></p>'
-        f'<p id="rozetler">{badges}</p>'
-        '<p class="soluk"><a href="/">Yenile</a></p></section>'
+        '<section class="kart durum" aria-label="Durum">'
+        '<div class="siradaki"><h2>Sıradaki zil</h2>'
+        f'<p class="buyuk" id="sonraki-saat">{_e(upcoming["saat"])}</p>'
+        f'<p class="ad" id="sonraki-ad">{_e(upcoming["ad"])}</p>'
+        f'<p class="soluk" id="sonraki-sure">{_e(upcoming["sure"])}</p></div>'
+        '<dl class="bilgi">'
+        f'<div><dt>Şu anda çalan</dt><dd id="calan">{_e(view["calan"])}</dd></div>'
+        f'<div><dt>Zil bilgisayarının saati</dt><dd id="saat">{_e(view["saat"])}</dd></div>'
+        "</dl>"
+        f'<p id="rozetler">{badges}</p></section>'
+        '<div class="durdur">'
+        f'<form method="post" action="/eylem/durdur">{_hidden(csrf)}'
+        '<button class="tehlike" data-acik>Sesi durdur</button></form></div>'
         f'<section class="kart"><h2>Zil çal</h2>{ring_note}'
         f'<div class="dugmeler" id="zil-dugmeleri">{ring_forms}</div></section>'
-        '<section class="kart"><h2>Ses</h2><div class="dugmeler">'
-        f'<form method="post" action="/eylem/durdur">{_hidden(csrf)}'
-        '<button class="tehlike">Sesi durdur</button></form></div></section>'
         f'<section class="kart"><h2>Bugün</h2>{unmute_note}<div class="dugmeler">'
-        f'<form method="post" action="/eylem/sustur">{_hidden(csrf, hedef="ac")}'
-        '<button class="ikincil">Bugün zil çalma: AÇ</button></form>'
-        f'<form method="post" action="/eylem/sustur">{_hidden(csrf, hedef="kapat")}'
-        f'<button class="ikincil" id="sustur-kaldir"{unmute_disabled}>'
-        "Bugün zil çalma: KALDIR</button></form>"
         f'<form method="post" action="/eylem/ertele">{_hidden(csrf)}'
-        f"<button>Sonraki zili {DEFER_MINUTES} dk ertele</button></form></div>"
+        f'<button class="ikincil">Sonraki zili {DEFER_MINUTES} dk ertele</button></form>'
+        f'<form method="post" action="/eylem/sustur" id="form-sustur"{mute_hidden}>{_hidden(csrf, hedef="ac")}'
+        '<button class="ikincil">Bugünü sessize al</button></form>'
+        f'<form method="post" action="/eylem/sustur" id="form-kaldir"{unmute_hidden}>{_hidden(csrf, hedef="kapat")}'
+        f'<button class="ikincil" id="sustur-kaldir"{unmute_disabled}>'
+        "Sessize almayı kaldır</button></form></div>"
         f'<p class="soluk" id="erteleme">{_e(view["erteleme"])}</p></section>'
         '<section class="kart"><h2>Son bildirimler</h2>'
         f'<ul id="bildirimler">{notices}</ul></section>'
-        f'<p class="soluk" id="kapsam">Okul Zili {_e(status.version)} · {_e(footer)}</p>'
+        f'<p class="soluk altbilgi"><span id="kapsam">Okul Zili {_e(status.version)} · {_e(footer)}</span> '
+        '<a href="/">Yenile</a></p>'
     )
     return _page(_e(status.school_name), body, script=True)
 
@@ -1160,7 +1194,8 @@ class _PanelHandler(http.server.BaseHTTPRequestHandler):
         if path != "/giris":
             session, _ = self._session(panel, client, headers, touch=False)
             if session is None:
-                self._redirect("/giris")
+                # Düğmeye basan kullanıcı isteğinin neden yapılmadığını görür.
+                self._redirect("/giris?m=oturum")
                 return False
         return True
 
@@ -1180,7 +1215,7 @@ class _PanelHandler(http.server.BaseHTTPRequestHandler):
             return
         session, session_id = self._session(panel, client, headers, touch=True)
         if session is None or session_id is None:
-            self._redirect("/giris")
+            self._redirect("/giris?m=oturum")
             return
         if not panel.sessions.check_csrf(session_id, client, form.get("csrf")):
             self._reject(panel, 403, "belirtec")
@@ -1290,7 +1325,8 @@ class _PanelHandler(http.server.BaseHTTPRequestHandler):
             key = "ertele"
             call = lambda: service.defer_next(actor, DEFER_MINUTES)  # noqa: E731
         if key is not None and panel._is_duplicate(session_id, key):
-            panel._set_flash(session_id, False, "Aynı istek az önce alındı; yinelenmedi.")
+            # İlk isteğin sonucu henüz gösterilmediyse o korunur.
+            panel._set_flash(session_id, False, "Aynı istek az önce alındı; yinelenmedi.", keep=True)
             self._redirect("/")
             return
         try:
@@ -1299,6 +1335,9 @@ class _PanelHandler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:
             panel._events.log("panel_eylem_hatasi", "kritik", hata=type(exc).__name__)
             ok, message = False, "İşlem tamamlanamadı."
+        if key is not None and not ok:
+            # Reddedilen istek "az önce alındı" sayılmaz; hemen yeniden denenebilir.
+            panel._allow_retry(session_id, key)
         if not panel._is_local_client(client):
             # Yerel görünürlük (K8): son uzak eylem; yalnız eylem kodu ve sonuç.
             panel._note_remote_action(client, path.rsplit("/", 1)[-1], ok)
@@ -1558,9 +1597,15 @@ class PanelServer:
 
     def take_network_failure(self) -> str | None:
         """Ağ dinleyicisi yeni açılamadıysa (ya da düştüyse) açıklamayı bir kez döndürür."""
-        with self._net_lock:
+        # Ağ dinleyicisi açılırken kilit saniyelerce dolu olabilir; bunu soran
+        # ana pencere beklemez, bir sonraki turda yeniden sorar.
+        if not self._net_lock.acquire(blocking=False):
+            return None
+        try:
             detail, self._net_failure_pending = self._net_failure_pending, None
             return detail
+        finally:
+            self._net_lock.release()
 
     # --- erişim kararı -------------------------------------------------------
 
@@ -2074,8 +2119,10 @@ class PanelServer:
 
     # --- işleyicinin kullandığı küçük durum ---------------------------------
 
-    def _set_flash(self, session_id: str, ok: bool, message: str) -> None:
+    def _set_flash(self, session_id: str, ok: bool, message: str, *, keep: bool = False) -> None:
         with self._state_lock:
+            if keep and _key(session_id) in self._flash:
+                return
             if len(self._flash) >= 32:
                 self._flash.clear()
             self._flash[_key(session_id)] = (ok, message)
@@ -2090,6 +2137,10 @@ class PanelServer:
             self._flash.pop(key, None)
             for item in [item for item in self._recent if item[0] == key]:
                 del self._recent[item]
+
+    def _allow_retry(self, session_id: str, action: str) -> None:
+        with self._state_lock:
+            self._recent.pop((_key(session_id), action), None)
 
     def _is_duplicate(self, session_id: str, action: str) -> bool:
         """Aynı oturum + aynı eylem 3 sn içinde yinelendiyse ``True`` (çift tıklama)."""

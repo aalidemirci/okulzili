@@ -1,5 +1,6 @@
 from array import array
 from datetime import datetime, timedelta
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -254,6 +255,30 @@ class RecessMusicManagerTests(unittest.TestCase):
             self.assertEqual(0, backend.completed, "durdurma kayboldu; müzik çalmaya devam etti")
             self.assertLessEqual(backend.play_calls, 1)
             self.assertFalse(manager.active)
+
+
+class RecessCacheTests(unittest.TestCase):
+    def test_replaced_track_with_older_date_gets_its_own_copy(self) -> None:
+        # Yedekten dönen dosyanın tarihi eskidir; yalnız tarihe bakılsa önceki müzik çalardı.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "muzik.wav"
+            write_wave(source)
+            manager = RecessMusicManager(root / "onbellek")
+            first = manager._cache_path(source, 20)
+            self.assertEqual(first, manager._cache_path(source, 20))
+            self.assertNotEqual(first, manager._cache_path(source, 30))
+            os.utime(source, (1_000_000_000, 1_000_000_000))
+            self.assertNotEqual(first, manager._cache_path(source, 20))
+
+    def test_old_copies_of_the_same_track_are_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manager = RecessMusicManager(root)
+            for name in ("muzik-yuzde-20-eski.wav", "muzik-yuzde-20-yeni.wav", "baska-yuzde-20-x.wav"):
+                (root / name).write_bytes(b"x")
+            manager._drop_old_copies(Path("muzik.wav"), root / "muzik-yuzde-20-yeni.wav")
+            self.assertEqual({"muzik-yuzde-20-yeni.wav", "baska-yuzde-20-x.wav"}, {item.name for item in root.iterdir()})
 
 
 if __name__ == "__main__":

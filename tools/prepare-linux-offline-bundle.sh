@@ -23,6 +23,8 @@ if [ -e "$OUTPUT" ] && [ -n "$(find "$OUTPUT" -mindepth 1 -maxdepth 1 -print -qu
 fi
 
 mkdir -p "$OUTPUT/partial"
+# apt göreli önbellek yolunu kendi dizinine göre çözer; mutlak yol verilir.
+OUTPUT=$(readlink -f "$OUTPUT")
 PACKAGE_ABS=$(readlink -f "$PACKAGE")
 cp "$PACKAGE_ABS" "$OUTPUT/"
 

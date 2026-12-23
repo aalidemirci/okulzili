@@ -1053,5 +1053,49 @@ class Faz9SchedulerTests(unittest.TestCase):
             self.assertIsNone(state.save_error)
 
 
+class ClockMovedBackTests(unittest.TestCase):
+    """Saat ileri alınmışken tamamlanan ziller, saat düzelince o gün yine çalmalıdır."""
+
+    _scheduler = SchedulerTests._scheduler
+
+    def _played(self, backend: MockAudioBackend) -> int:
+        return sum(call[0] == "file" for call in backend.calls)
+
+    def test_bells_completed_on_a_wrong_future_clock_ring_again(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            scheduler, clock, backend, _ = self._scheduler(directory, datetime(2026, 9, 7, 8, 18))
+            scheduler.tick()
+            self.assertEqual(1, self._played(backend))
+            clock.current += timedelta(hours=3)
+            scheduler.tick()
+            clock.current -= timedelta(hours=3)
+            notices = scheduler.tick()
+            self.assertTrue(any("Saat geri alındığı için" in item.message for item in notices))
+            clock.current = datetime(2026, 9, 7, 9, 0)
+            scheduler.tick()
+            self.assertEqual(2, self._played(backend))
+
+    def test_small_time_server_correction_does_not_repeat_the_bell(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            scheduler, clock, backend, _ = self._scheduler(directory, datetime(2026, 9, 7, 8, 18))
+            scheduler.tick()
+            clock.current -= timedelta(seconds=5)
+            scheduler.tick()
+            clock.current += timedelta(seconds=6)
+            scheduler.tick()
+            self.assertEqual(1, self._played(backend))
+
+    def test_repaired_state_is_written_to_disk(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "calisma-durumu.json"
+            state = RunState(path)
+            state.now = lambda: datetime(2026, 9, 7, 8, 5)
+            state.mark("gelecek", datetime(2026, 9, 7, 15, 0))
+            state.mark("gecmis", datetime(2026, 9, 7, 8, 0))
+            self.assertEqual(1, state.forget_future(datetime(2026, 9, 7, 8, 5), 300))
+            self.assertEqual({"gecmis"}, set(json.loads(path.read_text(encoding="utf-8"))["completed"]))
+
+
 if __name__ == "__main__":
     unittest.main()

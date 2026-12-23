@@ -1131,6 +1131,7 @@ class PanelThrottle:
         self._history: deque[tuple[float, str]] = deque(maxlen=_SUSTAINED_TRACKED)
         # anahtar -> son başarılı giriş anı (yalnız yerel olmayan adresler).
         self._recognized: dict[str, float] = {}
+        self._recognized_generation = 0
         self._alarm_pending = False
         self._client_alarm_pending = False
         self._trip_count = 0
@@ -1289,10 +1290,12 @@ class PanelThrottle:
                 self._sustained_over = 0
             return max(self._lock_wait(key, now), self._client_wait(key, now))
 
-    def _record_success(self, key: str) -> None:
+    def _record_success(self, key: str, generation: int) -> None:
         with self._state_lock:
             self._clients.pop(key, None)
-            if key == LOCAL_CLIENT_KEY:
+            if key == LOCAL_CLIENT_KEY or generation != self._recognized_generation:
+                # Doğrulama sürerken parola değişti: eski parolayla giren adres
+                # tanınan (ağ kilidinden muaf) sayılmaz.
                 return
             now = self._clock()
             if key not in self._recognized and len(self._recognized) >= MAX_RECOGNIZED_CLIENTS:
@@ -1319,13 +1322,15 @@ class PanelThrottle:
             refused = self._refusal(key)
             if refused is not None:
                 return refused
+            with self._state_lock:
+                generation = self._recognized_generation
             try:
                 verified = bool(check())
             except BaseException:
                 self._record_failure(key)
                 raise
             if verified:
-                self._record_success(key)
+                self._record_success(key, generation)
                 return ThrottleResult(True, "tamam", 0)
             return ThrottleResult(False, "hatali", self._record_failure(key))
         finally:
@@ -1349,6 +1354,7 @@ class PanelThrottle:
         with self._state_lock:
             count = len(self._recognized)
             self._recognized.clear()
+            self._recognized_generation += 1
             return count
 
     @property

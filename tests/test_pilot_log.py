@@ -41,5 +41,10 @@ class PilotLogTests(unittest.TestCase):
         self.assertIn("Yedek bip kullanılan olay: 1", format_report(report))
 
 
+class OddLineTests(unittest.TestCase):
+    def test_non_object_lines_are_counted_not_raised(self) -> None:
+        self.assertEqual(3, analyze_lines(["42", '"metin"', "[1, 2]"]).malformed_lines)
+
+
 if __name__ == "__main__":
     unittest.main()

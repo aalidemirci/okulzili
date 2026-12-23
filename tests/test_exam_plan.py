@@ -310,6 +310,7 @@ class ExamDialogSaveConflictTests(unittest.TestCase):
 
         saved: list[DateRule] = []
         fake = SimpleNamespace(
+            enabled=True,
             _read_plan=lambda: ("Yeni sınav", MONDAY, MONDAY, plan),
             other_rules=tuple(other_rules),
             on_save=saved.append,

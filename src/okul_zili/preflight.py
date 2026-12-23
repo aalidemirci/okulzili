@@ -248,6 +248,21 @@ class PreflightService:
                 f"{calendar.label} ders yılı bitti ({span}). Yeni ders yılının takvimini girin; "
                 "girilmezse yeni dönemde ders zilleri çalmaz.",
             )
+        # Dinî bayramların tarihi her yıl değişir ve elle girilir; unutulursa
+        # bayram günü ders zilleri çalar.
+        missing = [
+            name
+            for name, start in (("Ramazan Bayramı", calendar.ramadan_start), ("Kurban Bayramı", calendar.sacrifice_start))
+            if start is None
+        ]
+        if calendar.official_holidays_enabled and missing:
+            return CheckResult(
+                "academic_calendar",
+                "uyarı",
+                "Akademik takvim",
+                f"{' ve '.join(missing)} tarihleri girilmemiş: bu günlerde ders zilleri çalar. "
+                "Akademik takvim sayfasından ekleyin.",
+            )
         if today < calendar.teaching_start:
             return CheckResult("academic_calendar", "iyi", "Akademik takvim", f"{calendar.label} ders yılı {calendar.teaching_start.strftime('%d.%m.%Y')} tarihinde başlayacak.")
         return CheckResult("academic_calendar", "iyi", "Akademik takvim", f"{calendar.label} ders yılı: {span}.")

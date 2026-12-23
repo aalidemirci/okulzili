@@ -9,6 +9,7 @@
   var ZAMAN_ASIMI_MS = 2500;
   var ROZET_TURLERI = { tamam: true, uyari: true };
   var ardisikHata = 0;
+  var sonListeler = {};
 
   function el(kimlik) {
     return document.getElementById(kimlik);
@@ -19,6 +20,17 @@
     if (dugum && typeof metin === "string" && dugum.textContent !== metin) {
       dugum.textContent = metin;
     }
+  }
+
+  /* Değişmeyen liste yeniden çizilmez: ekran okuyucu her yoklamada yinelemesin,
+     seçili metin kaybolmasın. */
+  function degisti(ad, deger) {
+    var metin = JSON.stringify(deger);
+    if (sonListeler[ad] === metin) {
+      return false;
+    }
+    sonListeler[ad] = metin;
+    return true;
   }
 
   function bosalt(dugum) {
@@ -32,7 +44,18 @@
     if (uyari) {
       uyari.hidden = varMi;
     }
+    if (document.body.className === (varMi ? "" : "kopuk")) {
+      return;
+    }
     document.body.className = varMi ? "" : "kopuk";
+    /* Bağlantı yokken basılan düğme tarayıcının hata sayfasını açar. "Sesi
+       durdur" ve "Çıkış" yine de denenebilir kalır. */
+    var dugmeler = document.getElementsByTagName("button");
+    for (var i = 0; i < dugmeler.length; i += 1) {
+      if (!dugmeler[i].hasAttribute("data-acik")) {
+        dugmeler[i].disabled = !varMi;
+      }
+    }
   }
 
   function uygula(gorunum) {
@@ -41,7 +64,11 @@
       return;
     }
     yaz("saat", gorunum.saat);
-    yaz("sonraki", gorunum.sonraki);
+    if (gorunum.sonraki && typeof gorunum.sonraki === "object") {
+      yaz("sonraki-saat", gorunum.sonraki.saat);
+      yaz("sonraki-ad", gorunum.sonraki.ad);
+      yaz("sonraki-sure", gorunum.sonraki.sure);
+    }
     yaz("calan", gorunum.calan);
     yaz("erteleme", gorunum.erteleme);
 
@@ -63,9 +90,15 @@
       }
     }
 
-    /* “Bugün zil çalma”yı zil bilgisayarı açtıysa KALDIR düğmesi devre dışıdır. */
+    /* Yalnız o an işe yarayan sessize alma düğmesi görünür; sessize almayı zil
+       bilgisayarı açtıysa kaldırma düğmesi devre dışıdır. */
     if (gorunum.sustur && typeof gorunum.sustur === "object") {
       var kaldirilabilir = gorunum.sustur.kaldirilabilir !== false;
+      var sessizde = gorunum.sustur.acik === true;
+      if (el("form-sustur") && el("form-kaldir")) {
+        el("form-sustur").hidden = sessizde;
+        el("form-kaldir").hidden = !sessizde;
+      }
       var susturNeden = el("sustur-neden");
       var kaldir = el("sustur-kaldir");
       if (susturNeden) {
@@ -78,7 +111,7 @@
     }
 
     dugum = el("rozetler");
-    if (dugum && gorunum.rozetler instanceof Array) {
+    if (dugum && gorunum.rozetler instanceof Array && degisti("rozetler", gorunum.rozetler)) {
       bosalt(dugum);
       for (i = 0; i < gorunum.rozetler.length; i += 1) {
         oge = document.createElement("span");
@@ -91,7 +124,7 @@
     }
 
     dugum = el("bildirimler");
-    if (dugum && gorunum.bildirimler instanceof Array) {
+    if (dugum && gorunum.bildirimler instanceof Array && degisti("bildirimler", gorunum.bildirimler)) {
       bosalt(dugum);
       for (i = 0; i < gorunum.bildirimler.length; i += 1) {
         oge = document.createElement("li");
@@ -142,5 +175,11 @@
 
   if (el("saat")) {
     window.setInterval(yokla, ARALIK_MS);
+    /* Telefon kilidi açılınca eski bilgi beklemeden yenilenir. */
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) {
+        yokla();
+      }
+    });
   }
 })();

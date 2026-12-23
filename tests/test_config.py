@@ -407,5 +407,25 @@ class ConfigConcurrencyTests(unittest.TestCase):
             )
 
 
+class MissingConfigRecoveryTests(unittest.TestCase):
+    def test_deleted_settings_come_back_from_the_backup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ayarlar.json"
+            repository = ConfigRepository(path)
+            for name in ("Örnek Lisesi", "Örnek Anadolu Lisesi"):
+                repository.save(replace(default_config(), school_name=name))
+            path.unlink()
+            fresh = ConfigRepository(path)
+            self.assertEqual("Örnek Lisesi", fresh.load().school_name)
+            self.assertIn("yedekten", fresh.recovery_note or "")
+            self.assertTrue(path.exists())
+
+    def test_unreadable_backup_falls_back_to_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ayarlar.json"
+            path.with_suffix(".json.bak").write_text("{bozuk", encoding="utf-8")
+            self.assertEqual(default_config().school_name, ConfigRepository(path).load().school_name)
+
+
 if __name__ == "__main__":
     unittest.main()

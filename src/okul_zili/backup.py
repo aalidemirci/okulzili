@@ -9,6 +9,7 @@ import shutil
 import tempfile
 from typing import Callable
 import zipfile
+import zlib
 
 from .audit_trail import FILE_NAME as AUDIT_TRAIL_FILE_NAME
 from .config import ConfigError, ensure_current_schema
@@ -137,6 +138,14 @@ def export_bundle(config: SchoolConfig, data_dir: Path, destination: Path) -> No
                 relative.replace("\\", "/")
             )
             files[str(archive_name)] = path.read_bytes()
+    total_size = sum(len(data) for data in files.values())
+    if total_size > MAX_BUNDLE_BYTES:
+        # Geri yüklemenin reddedeceği yedek hiç oluşturulmaz.
+        raise BackupError(
+            f"Ses dosyaları yedek için çok büyük ({total_size // (1024 * 1024)} MB); "
+            f"üst sınır {MAX_BUNDLE_BYTES // (1024 * 1024)} MB. Kullanmadığınız uzun kayıtları "
+            "“Sesler ve sirenler” sayfasından varsayılana döndürüp yeniden deneyin."
+        )
     manifest = {
         "format": 1,
         "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -215,7 +224,8 @@ def import_bundle(
                 if not isinstance(digest, str) or not hmac.compare_digest(_digest(data), digest):
                     raise BackupError(f"Yedek bütünlük kontrolü başarısız: {name}")
                 contents[name] = data
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, zlib.error, zipfile.BadZipFile) as exc:
+        # RuntimeError: parola korumalı arşiv; zlib.error: bozuk sıkıştırma.
         if isinstance(exc, BackupError):
             raise
         raise BackupError(f"Yedek okunamadı: {exc}") from exc
@@ -223,7 +233,7 @@ def import_bundle(
     try:
         raw = json.loads(contents["ayarlar.json"].decode("utf-8"))
         config = with_default_sounds(SchoolConfig.from_dict(ensure_current_schema(raw)))
-    except (KeyError, UnicodeError, ValueError, TypeError, ConfigError) as exc:
+    except (KeyError, UnicodeError, ValueError, TypeError, AttributeError, AssertionError, ConfigError) as exc:
         raise BackupError(f"Yedekteki yapılandırma geçersiz: {exc}") from exc
     errors = config.validate()
     if errors:
