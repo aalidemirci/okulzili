@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import unittest
 import zipfile
+import zlib
 
 from unittest import mock
 
@@ -557,6 +558,31 @@ class SoundOnlyRestoreTests(unittest.TestCase):
                 self.assertNotIn("dosyalar/sesler/profiller.json", names)
                 # Diğer sesler yine yedeğe girer.
                 self.assertIn("dosyalar/sesler/ogrenci.wav", names)
+
+
+class BackupLimitTests(unittest.TestCase):
+    def test_backup_that_cannot_be_restored_is_not_created(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = default_config()
+            for relative in config.sounds.values():
+                write_wave(root / relative)
+            bundle = root / "okul.okulzili"
+            with mock.patch("okul_zili.backup.MAX_BUNDLE_BYTES", 1000), self.assertRaises(BackupError) as caught:
+                export_bundle(config, root, bundle)
+            self.assertIn("çok büyük", str(caught.exception))
+            self.assertFalse(bundle.exists())
+
+    def test_damaged_compression_is_a_readable_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = default_config()
+            for relative in config.sounds.values():
+                write_wave(root / relative)
+            bundle = root / "okul.okulzili"
+            export_bundle(config, root, bundle)
+            with mock.patch("zipfile.ZipFile.read", side_effect=zlib.error("bozuk")), self.assertRaises(BackupError):
+                import_bundle(bundle, root / "hedef")
 
 
 if __name__ == "__main__":

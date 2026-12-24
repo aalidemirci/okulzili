@@ -30,6 +30,11 @@ STATE_IDENTITY_VERSION = 2
 # sözlüksel kırpma (rastgele kayıt düşürme) bununla değiştirildi (D3).
 COMPLETED_RETENTION_DAYS = 7
 
+# Tamamlandı kaydı şimdiki saatten bu kadar ilerideyse, saat yanlışlıkla ileri
+# alınmışken yazılmıştır; saat düzelince silinir ve o zil günü gelince çalar.
+# Pay, birkaç saniyelik ağ saati düzeltmesinde aynı zilin iki kez çalmasını önler.
+FUTURE_COMPLETION_TOLERANCE_SECONDS = 300
+
 # Ardışık meşgul aralıkları arasında bu kadar kısa boşluk tek pencere sayılır.
 BUSY_WINDOW_MERGE_SECONDS = 5.0
 
@@ -225,6 +230,19 @@ class RunState:
             pending = self._snapshot()
         self._write(pending)
         return count
+
+    def forget_future(self, now: datetime, tolerance_seconds: float) -> int:
+        """Saati henüz gelmemiş olayların "tamamlandı" kaydını siler; sayısını döndürür."""
+        limit = now + timedelta(seconds=tolerance_seconds)
+        with self._lock:
+            future = [event_id for event_id, value in self.completed.items() if value > limit]
+            if not future:
+                return 0
+            for event_id in future:
+                del self.completed[event_id]
+            pending = self._snapshot()
+        self._write(pending)
+        return len(future)
 
     def finish_resync(self) -> None:
         with self._lock:
@@ -659,10 +677,13 @@ class BellScheduler:
             now = self.clock.now()
             monotonic_now = self.clock.monotonic()
             notices: list[SchedulerNotice] = []
+            # İlk tur (kayıtlı durum saat ileriyken yazılmış olabilir) ya da saat geri alındı.
+            clock_went_back = self._last_now is None
             if self._last_now is not None and self._last_monotonic is not None:
                 wall_elapsed = (now - self._last_now).total_seconds()
                 monotonic_elapsed = max(0.0, monotonic_now - self._last_monotonic)
                 clock_drift = wall_elapsed - monotonic_elapsed
+                clock_went_back = clock_drift < -2
                 if clock_drift > SUSPEND_DRIFT_THRESHOLD_SECONDS:
                     # Monotonik sayacın askıyı saymadığı platformlarda uyanma
                     # büyük pozitif kayma olarak görünür; sonuçları ileri saat
@@ -692,6 +713,20 @@ class BellScheduler:
                     )
             self._last_now = now
             self._last_monotonic = monotonic_now
+            if clock_went_back and not self.state.needs_resync:
+                tolerance = max(
+                    FUTURE_COMPLETION_TOLERANCE_SECONDS,
+                    config.grace_seconds,
+                    *config.grace_seconds_by_type.values(),
+                )
+                revived = self.state.forget_future(now, tolerance)
+                if revived:
+                    notices.append(
+                        SchedulerNotice(
+                            "uyarı",
+                            f"Saat geri alındığı için, saati henüz gelmemiş {revived} zil yeniden çalınacaklar arasına alındı.",
+                        )
+                    )
             self._observe_playback_lock(now)
 
             if self.state.recovery_note and not self._recovery_reported:

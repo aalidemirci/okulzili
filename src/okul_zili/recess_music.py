@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from array import array
+import hashlib
 from datetime import datetime
 from pathlib import Path
 import threading
@@ -53,6 +54,28 @@ class RecessMusicManager:
         # çağıran (uygulama) günlüğe ve uyarı paneline düşürür.
         self.last_error = ""
 
+    def _cache_path(self, source: Path, volume_percent: int) -> Path:
+        """Kopyanın adı kaynağın içeriğine bağlıdır.
+
+        Yalnız ada ve değişiklik saatine bakılsaydı, yerine daha eski tarihli
+        bir dosya konduğunda (yedekten geri yükleme) önceki müzik çalardı.
+        """
+        stat = source.stat()
+        volume = max(0, min(40, int(volume_percent)))
+        key = hashlib.sha256(
+            f"{source.resolve()}|{stat.st_mtime_ns}|{stat.st_size}|{volume}".encode("utf-8")
+        ).hexdigest()[:16]
+        return self.cache_dir / f"{source.stem}-yuzde-{volume}-{key}.wav"
+
+    def _drop_old_copies(self, source: Path, keep: Path) -> None:
+        """Aynı parçanın önceki kopyalarını siler; uzun müzikte her biri yüzlerce MB olabilir."""
+        for item in self.cache_dir.glob("*.wav"):
+            if item != keep and item.name.startswith(f"{source.stem}-yuzde-"):
+                try:
+                    item.unlink()
+                except OSError:
+                    continue
+
     @property
     def active(self) -> bool:
         with self._lock:
@@ -82,8 +105,11 @@ class RecessMusicManager:
         if not valid:
             self.last_error = detail
             return False
-        cache_name = f"{source.stem}-yuzde-{max(0, min(40, volume_percent))}.wav"
-        cached = self.cache_dir / cache_name
+        try:
+            cached = self._cache_path(source, volume_percent)
+        except OSError as exc:
+            self.last_error = f"Ses dosyası okunamıyor: {exc}"
+            return False
         self.stop()
         with self._lock:
             self._generation += 1
@@ -94,8 +120,9 @@ class RecessMusicManager:
 
         def worker() -> None:
             try:
-                if not cached.exists() or cached.stat().st_mtime < source.stat().st_mtime:
+                if not cached.exists():
                     scaled_wave(source, cached, volume_percent)
+                    self._drop_old_copies(source, cached)
                 while datetime.now() < stop_at:
                     # İptal denetimi ile arka uç hazırlığı stop() ile aynı kilit
                     # altında: araya düşen durdurma, hazırlığın bayrağı

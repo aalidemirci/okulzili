@@ -498,20 +498,22 @@ class AuditTrail:
                 # Bastırılan yineleme de "son uzak eylem"dir (ana pencere bunu gösterir).
                 self._last_remote = dict(ordered)
                 self._last_remote_loaded = True
+            # Yazım başarısız olursa sayaçlar geri alınır: yazılamayan kayıt
+            # "yazıldı" sayılmaz, bekleyen yineleme özeti kaybolmaz.
+            before = {name: list(state) for name, state in self._repeats.items()}
+            written = False
             try:
-                pending = self._repeat_gate_locked(key, ordered)
-                written = False
-                for item in pending:
+                for name, item in self._repeat_gate_locked(key, ordered):
                     self._write_locked(item)
+                    if name is not None:
+                        before.pop(name, None)
                     written = written or item is ordered
-            except OSError as exc:
+                    self._warned = False
+                    self._last_error = None
+            except Exception as exc:  # OSError ya da beklenmeyen: çağırana sızmaz
+                self._repeats = before
                 self._fail_locked(exc)
                 return False
-            except Exception as exc:  # beklenmeyen: yine de çağırana sızmaz
-                self._fail_locked(exc)
-                return False
-            self._warned = False
-            self._last_error = None
         return written
 
     def _write_locked(self, ordered: Mapping[str, str]) -> None:
@@ -541,10 +543,13 @@ class AuditTrail:
 
     def _repeat_gate_locked(
         self, key: tuple[str, ...], ordered: dict[str, str]
-    ) -> list[Mapping[str, str]]:
-        """Yazılacak kayıtlar: süresi dolan özetler ve (sınır aşılmadıysa) bu kayıt."""
+    ) -> list[tuple[tuple[str, ...] | None, Mapping[str, str]]]:
+        """Yazılacak kayıtlar: süresi dolan özetler ve (sınır aşılmadıysa) bu kayıt.
+
+        Özetler kendi anahtarlarıyla, bu kayıt ``None`` ile döner.
+        """
         now = self._monotonic()
-        output: list[Mapping[str, str]] = []
+        output: list[tuple[tuple[str, ...] | None, Mapping[str, str]]] = []
         for name in [
             name
             for name, state in self._repeats.items()
@@ -552,19 +557,19 @@ class AuditTrail:
         ]:
             summary = self._summary_locked(self._repeats.pop(name))
             if summary is not None:
-                output.append(summary)
+                output.append((name, summary))
         state = self._repeats.get(key)
         if state is None:
             if len(self._repeats) >= _REPEAT_TRACKED:
                 oldest = min(self._repeats, key=lambda name: self._repeats[name][0])
                 summary = self._summary_locked(self._repeats.pop(oldest))
                 if summary is not None:
-                    output.append(summary)
+                    output.append((oldest, summary))
             self._repeats[key] = [now, 1, 0, None]
-            output.append(ordered)
+            output.append((None, ordered))
         elif state[1] < self._repeat_limit:
             state[1] += 1
-            output.append(ordered)
+            output.append((None, ordered))
         else:
             state[2] += 1
             state[3] = dict(ordered)
@@ -575,11 +580,13 @@ class AuditTrail:
         count = 0
         with self._lock:
             for name in list(self._repeats):
-                summary = self._summary_locked(self._repeats.pop(name))
+                summary = self._summary_locked(self._repeats[name])
                 if summary is None:
+                    del self._repeats[name]
                     continue
                 try:
                     self._write_locked(summary)
+                    del self._repeats[name]
                     count += 1
                 except Exception as exc:
                     self._fail_locked(exc)

@@ -4,6 +4,7 @@
    çiftleri WCAG AA (4,5:1), odak çerçevesi de 3:1 eşiğini geçsin diye
    biraz koyulaştırılmıştır. */
 :root {
+  color-scheme: light dark;
   --zemin: #f3f7f9;
   --kart: #ffffff;
   --metin: #102a38;
@@ -48,15 +49,12 @@ h1 {
 
 h2 {
   margin: 0 0 12px;
-  font-size: 1.05rem;
+  font-size: 1rem;
   color: var(--soluk);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 .ust {
   display: flex;
-  flex-wrap: wrap;
   gap: 12px;
   align-items: center;
   justify-content: space-between;
@@ -77,9 +75,87 @@ h2 {
 }
 
 .dugmeler {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   gap: 10px;
+}
+
+.dugmeler button,
+.durdur button {
+  width: 100%;
+  height: 100%;
+}
+
+.durum {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px 24px;
+}
+
+.durum #rozetler {
+  grid-column: 1 / -1;
+}
+
+.siradaki h2 {
+  margin: 0;
+}
+
+.siradaki p {
+  margin: 0;
+}
+
+.siradaki .buyuk {
+  font-size: 2.4rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.siradaki .ad {
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+.bilgi {
+  margin: 0;
+}
+
+.bilgi div + div {
+  margin-top: 12px;
+}
+
+.bilgi dt {
+  color: var(--soluk);
+  font-size: 0.9rem;
+}
+
+.bilgi dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sayfa kaydırılsa da "Sesi durdur" ekranda kalır. */
+.durdur {
+  position: sticky;
+  top: 8px;
+  z-index: 1;
+  margin-bottom: 14px;
+}
+
+.durdur button {
+  min-height: 54px;
+  font-size: 1.1rem;
+}
+
+button.kucuk {
+  min-height: 40px;
+  padding: 6px 14px;
+}
+
+.altbilgi {
+  text-align: center;
 }
 
 form {
@@ -138,8 +214,8 @@ button:disabled {
   cursor: not-allowed;
 }
 
-.kopuk button {
-  opacity: 0.5;
+.kopuk .durum {
+  opacity: 0.6;
 }
 
 input[type="password"] {
@@ -243,9 +319,17 @@ a {
     padding: 12px 10px 24px;
   }
 
-  .dugmeler form,
+  .dugmeler {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .dugmeler button {
-    width: 100%;
+    padding: 10px 8px;
+  }
+
+  .durum {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
   }
 }
 

@@ -142,6 +142,9 @@ class ConfigRepository:
     def _load_locked(self) -> SchoolConfig:
         self.recovery_note = None
         if not self.path.exists():
+            recovered = self._recover_missing()
+            if recovered is not None:
+                return recovered
             config = default_config()
             self.save(config)
             return config
@@ -178,6 +181,19 @@ class ConfigRepository:
                 f"{saved_as}Neden: {primary_error}"
             )
             return config
+
+    def _recover_missing(self) -> SchoolConfig | None:
+        """Ayar dosyası silinmiş ama yedeği duruyorsa okulun programı yedekten döner."""
+        backup = self.path.with_suffix(self.path.suffix + ".bak")
+        if not backup.exists():
+            return None
+        try:
+            recovered = self._read_validated(backup)
+            self._write_current(recovered)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, AssertionError, ConfigError):
+            return None
+        self.recovery_note = "Ayar dosyası bulunamadı; son sağlam yedekten geri dönüldü."
+        return recovered
 
     @staticmethod
     def _quarantine(source: Path) -> str | None:

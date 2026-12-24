@@ -4,31 +4,46 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import sys
+import tkinter
+import tkinter.font
 from typing import Iterable
+import unicodedata
 
-import customtkinter as ctk
+from .toolkit import ctk
 
 
 Color = str | tuple[str, str]
 
-CANVAS: Color = ("#F3F7F9", "#061721")
-SURFACE: Color = ("#FFFFFF", "#0A202C")
-SURFACE_ALT: Color = ("#EDF4F6", "#0D2836")
-ROW_ALT: Color = ("#F7FAFB", "#0C2533")
-INPUT: Color = ("#FFFFFF", "#0B2431")
-INK: Color = ("#102A38", "#ECF7FA")
-INK_SUBTLE: Color = ("#344B59", "#C7DCE5")
-MUTED: Color = ("#617886", "#8EABBA")
-BORDER: Color = ("#CFDDE3", "#284756")
-HOVER: Color = ("#E6F0F3", "#123342")
-ACCENT: Color = ("#14B8B2", "#36D6CE")
-ACCENT_HOVER: Color = ("#0E938F", "#20BEB8")
+CANVAS: Color = ("#F3F6F8", "#08151D")
+SURFACE: Color = ("#FFFFFF", "#0F212C")
+SURFACE_ALT: Color = ("#EEF3F6", "#152C39")
+ROW_ALT: Color = ("#F8FAFB", "#122632")
+INPUT: Color = ("#FFFFFF", "#0B1A23")
+INK: Color = ("#0F2733", "#EDF6F9")
+INK_SUBTLE: Color = ("#334A58", "#C8DAE3")
+MUTED: Color = ("#566D7B", "#93AEBC")
+BORDER: Color = ("#D5E0E6", "#24404F")
+HOVER: Color = ("#E3ECF0", "#1A3543")
+# Ana düğme ve seçim rengi: üstündeki yazıyla WCAG AA (4,5:1) kontrastı sağlar.
+ACCENT: Color = ("#0F766E", "#36D6CE")
+ACCENT_HOVER: Color = ("#0B5D57", "#6BE3DD")
 ACCENT_INK: Color = ("#FFFFFF", "#032C31")
+# Her iki temada da beyaz yazı taşıyan koyu vurgu zemini ve üzerine gelme rengi.
 ACCENT_STRONG: Color = ("#0F766E", "#0E6F73")
-NAV_BG: Color = ("#082333", "#061721")
-NAV_HOVER: Color = ("#12394C", "#102F3E")
+ACCENT_STRONG_HOVER: Color = ("#0B5D57", "#0B5A5D")
+ACCENT_SOFT: Color = ("#DDF3F0", "#12393F")
+ACCENT_SOFT_INK: Color = ("#0B5D57", "#8FEDE6")
+NAV_BG: Color = ("#0A2433", "#050F16")
+NAV_ACTIVE: Color = ("#16394B", "#132E3C")
+NAV_HOVER: Color = ("#102E3F", "#0D222D")
 NAV_TEXT: Color = "#D6E8EF"
 NAV_MUTED: Color = "#8EADBC"
+NAV_ACCENT = "#36D6CE"
+# Genel durumun ana kartı iki temada da koyudur; saat uzaktan okunur.
+HERO_BG: Color = ("#0D3143", "#0F2A38")
+HERO_TEXT = "#FFFFFF"
+HERO_MUTED = "#A9C6D3"
+HERO_TRACK: Color = ("#1D475C", "#1D4052")
 DANGER: Color = ("#D92D20", "#F04438")
 DANGER_HOVER: Color = ("#B42318", "#D92D20")
 CRITICAL_BG: Color = ("#FEE4E2", "#4A151B")
@@ -48,17 +63,64 @@ UI_FONT_FAMILY = "Segoe UI Variable Text" if sys.platform == "win32" else "Noto 
 DISPLAY_FONT_FAMILY = "Segoe UI Variable Display" if sys.platform == "win32" else "Noto Sans"
 MONO_FONT_FAMILY = "Cascadia Mono" if sys.platform == "win32" else "DejaVu Sans Mono"
 
+# Segoe UI Variable ve Cascadia Mono Windows 11 ile gelir; Windows 10'da
+# yoktur ve Tk eksik aileyi habersizce başka bir yazı tipine düşürür. Yerine
+# geçecek aile burada bilinçli seçilir.
+_FONT_FALLBACKS: dict[str, tuple[str, ...]] = {
+    UI_FONT_FAMILY: ("Segoe UI",) if sys.platform == "win32" else ("DejaVu Sans", "Liberation Sans"),
+    DISPLAY_FONT_FAMILY: ("Segoe UI",) if sys.platform == "win32" else ("DejaVu Sans", "Liberation Sans"),
+    MONO_FONT_FAMILY: ("Consolas",) if sys.platform == "win32" else ("Noto Sans Mono", "Liberation Mono"),
+}
+_installed_families: frozenset[str] | None = None
+
+
+def pick_font_family(preferred: str, installed: Iterable[str]) -> str:
+    """Kurulu aileler içinden tercih edileni, yoksa yedeğini seçer (saf işlev)."""
+    available = {name.casefold() for name in installed}
+    for family in (preferred, *_FONT_FALLBACKS.get(preferred, ())):
+        if family.casefold() in available:
+            return family
+    return preferred
+
+
+def font_family(preferred: str = UI_FONT_FAMILY) -> str:
+    global _installed_families
+    if _installed_families is None:
+        try:
+            _installed_families = frozenset(tkinter.font.families())
+        except (RuntimeError, tkinter.TclError):
+            # Ana pencere henüz yok: karar ilk pencereden sonra verilir.
+            return preferred
+    return pick_font_family(preferred, _installed_families)
+
 
 def ui_font(size: int = 12, weight: str = "normal") -> ctk.CTkFont:
-    return ctk.CTkFont(UI_FONT_FAMILY, size, weight)
+    return ctk.CTkFont(font_family(UI_FONT_FAMILY), size, weight)
+
+
+def use_ui_font_by_default() -> None:
+    """Yazı tipi ayrıca verilmeyen CTk öğeleri de (alanlar, anahtarlar) arayüz yazı tipini kullanır."""
+    default = ctk.ThemeManager.theme.get("CTkFont")
+    if isinstance(default, dict):
+        default["family"] = font_family()
+        default["size"] = 13
 
 
 def display_font(size: int = 18, weight: str = "bold") -> ctk.CTkFont:
-    return ctk.CTkFont(DISPLAY_FONT_FAMILY, size, weight)
+    return ctk.CTkFont(font_family(DISPLAY_FONT_FAMILY), size, weight)
 
 
 def mono_font(size: int = 11, weight: str = "normal") -> ctk.CTkFont:
-    return ctk.CTkFont(MONO_FONT_FAMILY, size, weight)
+    return ctk.CTkFont(font_family(MONO_FONT_FAMILY), size, weight)
+
+
+def native_font(size: int, weight: str = "normal", scaling: float = 1.0) -> tuple[str, int, str]:
+    """ttk ve Canvas için yazı tipi; CTk ile aynı piksel boyutunda.
+
+    CTk boyutu piksel sayar, ttk ise pozitif boyutu punto (96 dpi'da 1,33 kat
+    büyük) yorumlar; bu yüzden boyut eksi (piksel) ve ekran ölçeğiyle verilir.
+    """
+    return (font_family(UI_FONT_FAMILY), -max(1, round(size * scaling)), weight)
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,33 +227,46 @@ def operational_banner(
 LOCAL_ACTION_ORIGIN = "yerel"
 
 
+def fold_search_text(text: str) -> str:
+    """Arama için sadeleştirir: büyük/küçük harf, Türkçe i/ı ve şapka farkı kalmaz.
+
+    ``str.casefold`` "İ" harfini iki karaktere çevirir; "istiklal" araması
+    "İstiklâl Marşı"nı bu yüzden bulamıyordu.
+    """
+    lowered = text.replace("İ", "i").replace("I", "i").replace("ı", "i").casefold()
+    return "".join(char for char in unicodedata.normalize("NFD", lowered) if not unicodedata.combining(char))
+
+
+def matches_log_filter(level: str, code: str, origin: str, text: str, *, category: str = "tumu", query: str = "") -> bool:
+    """Tek günlük kaydı seçili kategoriye ve arama metnine uyuyor mu (saf işlev).
+
+    "Panel" kategorisi ``panel_*`` olaylarını ve uzaktan yapılan eylemleri (olay
+    ``eylem``, kaynak dolu ve "yerel" değil) gösterir; ölçüt denetim izindeki
+    ``_is_remote_action`` ile aynıdır.
+    """
+    if category == "kritik" and level != "kritik":
+        return False
+    if category == "uyari" and level not in ("uyarı", "kritik"):
+        return False
+    remote_action = code == "eylem" and bool(origin) and origin != LOCAL_ACTION_ORIGIN
+    if category == "panel" and not (code.startswith("panel_") or remote_action):
+        return False
+    needle = fold_search_text(query.strip())
+    return not needle or needle in fold_search_text(text)
+
+
 def filter_log_records(
     records: Iterable[tuple[str, str, str, str]],
     *,
     category: str = "tumu",
     query: str = "",
 ) -> list[str]:
-    """Olay günlüğü satırlarını kategori ve arama metnine göre süzer (saf işlev).
-
-    ``records`` her satır için ``(seviye, olay_kodu, kaynak, bicimlenmis_satir)``
-    dörtlüsüdür. "Panel" kategorisi ``panel_*`` olaylarını ve uzaktan yapılan
-    eylemleri (olay ``eylem``, kaynak dolu ve "yerel" değil) gösterir; ölçüt
-    denetim izindeki ``_is_remote_action`` ile aynıdır.
-    """
-    needle = query.strip().casefold()
-    result: list[str] = []
-    for level, code, origin, rendered in records:
-        if category == "kritik" and level != "kritik":
-            continue
-        if category == "uyari" and level not in ("uyarı", "kritik"):
-            continue
-        remote_action = code == "eylem" and bool(origin) and origin != LOCAL_ACTION_ORIGIN
-        if category == "panel" and not (code.startswith("panel_") or remote_action):
-            continue
-        if needle and needle not in rendered.casefold():
-            continue
-        result.append(rendered)
-    return result
+    """``(seviye, olay_kodu, kaynak, biçimlenmiş_satır)`` kayıtlarından uyanların satırları."""
+    return [
+        rendered
+        for level, code, origin, rendered in records
+        if matches_log_filter(level, code, origin, rendered, category=category, query=query)
+    ]
 
 
 def resolve(color: Color) -> str:

@@ -6,16 +6,16 @@
 2. USB ses kartını çıkarıp aynı bağlantı noktasına yeniden takın.
 3. **Sistem kontrolü → Ses cihazı** satırını inceleyin.
 4. Ders zilini elle deneyin. Normal dosya eksik/bozuksa yedek bip duyulmalı ve olay günlüğünde kritik kayıt görünmelidir.
-5. Seçili USB cihazı kaybolursa uygulama erişilebilir varsayılan çıkışta yedek bip dener. Bip bilgisayarın kendi hoparlöründen geliyorsa USB kartı yeniden takıp **Ayarlar** içinden cihazı tekrar seçin.
+5. Seçili USB cihazı kaybolursa uygulama erişilebilir varsayılan çıkışta yedek bip dener. Bip bilgisayarın kendi hoparlöründen geliyorsa USB kartı yeniden takıp **Yönetim → Okul ve cihaz ayarları** bölümünden cihazı tekrar seçin.
 6. Hiçbir ses çıkışı yoksa yazılım fiziksel olarak bip üretemez; kalıcı görsel alarm gösterir. Yedek anons yöntemini kullanın.
-7. Linux'ta `pw-play`, `paplay` veya `aplay` araçlarından en az birinin kurulu olduğunu doğrulayın.
+7. Linux'ta `paplay`, `pw-play` veya `aplay` araçlarından en az birinin kurulu olduğunu doğrulayın. Uygulama sırayla dener; biri ses sunucusuna bağlanamazsa diğeri kullanılır.
 
 ## Saat kaymış
 
 1. Windows/Linux tarih, saat ve saat dilimini kontrol edin; saat dilimi `Europe/Istanbul` olmalıdır.
 2. Ağ saati kullanılıyorsa eşitlemenin başarılı olduğunu doğrulayın.
 3. Uygulamayı yeniden açın ve **Sistem kontrolü** sayfasını yenileyin.
-4. Saat ileri/geri büyük sıçrama yaptıysa olay günlüğünde “saat sıçraması” kaydı aranmalıdır.
+4. Saat ileri/geri büyük sıçrama yaptıysa **Olay günlüğü** sayfasında “sıçrama” diye arayın. Saat geri alındıysa henüz gelmemiş ziller kendiliğinden yeniden sıraya girer; bunu bir uyarı bildirir.
 5. Saat düzeltilene kadar zilleri duraklatın ve gerekirse elle çalın.
 
 ## Zil çalmadı
@@ -38,8 +38,8 @@
 
 1. Windows'ta görev çubuğundaki gizli simgeler okunu açın ve Okul Zili simgesini görünür alana sürükleyin.
 2. Linux'ta masaüstü ortamının AppIndicator veya sistem tepsisi desteğinin etkin olduğunu kontrol edin.
-3. `python3-pil`, `python3-six`, `python3-xlib`, `python3-gi` ve `gir1.2-ayatanaappindicator3-0.1` paketlerinin kurulu olduğunu doğrulayın.
-4. Tepsi açılamasa bile ana pencere ve zamanlayıcı çalışır. Olay günlüğünde “sistem tepsisi” kaydının `etkin` değerini inceleyin.
+3. `python3-pil`, `python3-pil.imagetk`, `python3-six`, `python3-xlib`, `python3-gi` ve `gir1.2-ayatanaappindicator3-0.1` paketlerinin kurulu olduğunu doğrulayın.
+4. Tepsi açılamasa bile ana pencere ve zamanlayıcı çalışır. **Olay günlüğü** sayfasında “tepsi” diye arayın; “Sistem tepsisi hatası” satırı nedeni yazar.
 
 ## Panelde "Kaçırılan zil" uyarısı var
 

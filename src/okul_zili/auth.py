@@ -125,8 +125,15 @@ class AuthRepository:
         salt = os.urandom(16)
         digest = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), salt, ITERATIONS)
         with self._lock:
+            previous = self.profiles[role]
             self.profiles[role] = Profile(role, salt.hex(), digest.hex(), ITERATIONS)
-            self._save()
+            try:
+                self._save()
+            except BaseException:
+                # Diske yazılamayan PIN bellekte kalırsa bu oturumda çalışır,
+                # yeniden başlatınca çalışmaz; yönetici dışarıda kalırdı.
+                self.profiles[role] = previous
+                raise
 
     def verify(self, role: str, pin: str) -> bool:
         """PIN'i doğrular; hiçbir girdide istisna fırlatmaz, şüphede reddeder.

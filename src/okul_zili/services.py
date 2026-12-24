@@ -85,7 +85,7 @@ GATE_MESSAGES: dict[str, str] = {
 # “Bugün zil çalma”yı zil bilgisayarı açtıysa panel kaldıramaz (K10): aksi hâlde
 # yayın kapısının ilk engeli parolayı bilen biri için tek bir fazladan istek olurdu.
 UNMUTE_REFUSED_MESSAGE = (
-    "“Bugün zil çalma” zil bilgisayarından açıldı; panelden kaldırılamaz. "
+    "Bugünkü ziller zil bilgisayarından sessize alındı; panelden kaldırılamaz. "
     "Kaldırmak için zil bilgisayarını kullanın."
 )
 
@@ -219,6 +219,8 @@ class StatusSnapshot:
     # “Bugün zil çalma” açıksa PANELDEN kaldırılabilir mi? Yalnız sessize almayı
     # panelin kendisi açtıysa ``True``; zil bilgisayarı açtıysa ``False``.
     unmute_allowed: bool = True
+    # Teneffüs müziği zil değildir; "çalan ses yok" yazmasın diye ayrıca bildirilir.
+    music_playing: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -240,6 +242,7 @@ class StatusSnapshot:
                 if self.playing_label is not None
                 else None
             ),
+            "music_playing": self.music_playing,
             "muted_today": self.muted_today,
             "paused": self.paused,
             "deferral": (
@@ -296,6 +299,7 @@ class BellService:
         notify: Callable[[SchedulerNotice], None],
         *,
         wake: Callable[[], None] | None = None,
+        music_active: Callable[[], bool] | None = None,
     ) -> None:
         self._scheduler = scheduler
         self._playback = playback
@@ -305,6 +309,7 @@ class BellService:
         self._stop_recess_music = stop_recess_music
         self._notify = notify
         self._wake = wake or (lambda: None)
+        self._music_active = music_active or (lambda: False)
         # Elle çalma yuvası: işçi bitene kadar tutulur (iş parçacığı seli olmaz).
         self._ring_slot = threading.Lock()
         self._state_lock = threading.Lock()
@@ -365,7 +370,14 @@ class BellService:
             ring_blocked_code=(gate[0] if gate is not None else None),
             ring_blocked_reason=(gate[1] if gate is not None else None),
             unmute_allowed=(not muted) or self._remote_may_unmute(now),
+            music_playing=self._music_is_playing(),
         )
+
+    def _music_is_playing(self) -> bool:
+        try:
+            return bool(self._music_active())
+        except Exception:
+            return False
 
     def _remote_may_unmute(self, now: datetime) -> bool:
         """Bugünkü sessize almayı panel mi açtı (yalnız o zaman panel kaldırabilir)?"""
@@ -773,7 +785,9 @@ class BellService:
                 return ServiceResult(
                     False,
                     CODE_CONFIRM,
-                    "Tören ya da ikaz yayını sürüyor; durdurmak için açık onay gerekir.",
+                    "Tören ya da ikaz yayını sürüyor; durdurmak için açık onay gerekir."
+                    if actor.is_local
+                    else "Tören ya da ikaz yayını sürüyor; onay gerektirdiği için yalnız zil bilgisayarından durdurulabilir.",
                 )
             if not actor.is_local and actor.role != "yonetici":
                 return ServiceResult(

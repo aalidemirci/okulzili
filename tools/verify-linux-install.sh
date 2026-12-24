@@ -33,7 +33,7 @@ check_file /usr/share/applications/okul-zili.desktop
 check_file /etc/xdg/autostart/okul-zili.desktop
 
 # Gömülü kütüphaneler başlatıcının verdiği PYTHONPATH ile bulunur (D10).
-if ! PYTHONPATH=/usr/lib/okul-zili/vendor /usr/bin/python3 -c "import okul_zili, tkinter, PIL, pystray, six, customtkinter, darkdetect, packaging, zoneinfo; zoneinfo.ZoneInfo('Europe/Istanbul')"; then
+if ! PYTHONPATH=/usr/lib/okul-zili/vendor /usr/bin/python3 -c "import okul_zili, tkinter, PIL.ImageTk, pystray, six, customtkinter, darkdetect, packaging, zoneinfo; zoneinfo.ZoneInfo('Europe/Istanbul')"; then
     echo "BAŞARISIZ: Python çalışma zamanı bağımlılıklarından biri yüklenemedi."
     FAILED=1
 fi

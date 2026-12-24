@@ -56,7 +56,7 @@ def main() -> None:
             schedules[weekday] = schedule
             app.config = replace(app.config, weekly_schedule=weekly, day_schedules=schedules)
             app.day_var.set("Salı")
-            app._load_day_form(reset_mode=True)
+            app._load_day_form()
             app._refresh_schedule()
         if arguments.page in app.pages:
             root.after(300, lambda: app._show_page(arguments.page))

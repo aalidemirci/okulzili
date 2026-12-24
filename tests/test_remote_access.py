@@ -2416,5 +2416,19 @@ class ModuleIsolationTests(unittest.TestCase):
         self.assertEqual("", result.stdout.strip())
 
 
+class RecognitionRaceTests(unittest.TestCase):
+    def test_login_verified_before_a_password_change_is_not_recognized(self) -> None:
+        throttle = PanelThrottle(clock=FakeClock())
+
+        def check() -> bool:
+            throttle.forget_recognized()  # doğrulama sürerken parola değişti
+            return True
+
+        self.assertTrue(throttle.attempt("10.0.0.5", check).ok)
+        self.assertFalse(throttle.is_recognized("10.0.0.5"))
+        throttle.attempt("10.0.0.5", lambda: True)
+        self.assertTrue(throttle.is_recognized("10.0.0.5"))
+
+
 if __name__ == "__main__":
     unittest.main()

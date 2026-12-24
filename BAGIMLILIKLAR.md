@@ -7,7 +7,7 @@ Okul Zili'nin zamanlama, ses çalma ve yönetim işlevleri ağ bağlantısı kur
 | Bileşen | Sürüm/aralık | Kullanım | Lisans |
 |---|---:|---|---|
 | Python | 3.10+ | Uygulama çalışma zamanı | PSF |
-| Pillow | 10–12 | Sistem tepsisi simgesi | HPND |
+| Pillow | 10–12 | Arayüz simgeleri ve sistem tepsisi simgesi (Linux'ta `python3-pil` ve `python3-pil.imagetk`) | HPND |
 | six | 1.16–1.x | pystray uyumluluk katmanı | MIT |
 | pystray | 0.19.5 | Sistem tepsisi | LGPL-3.0 |
 | miniaudio | 1.71–1.x | MP3/FLAC/OGG dosyalarını WAV'a dönüştürme | MIT |
@@ -20,7 +20,7 @@ Okul Zili'nin zamanlama, ses çalma ve yönetim işlevleri ağ bağlantısı kur
 
 `pystray` kaynağı çevrimdışı kullanım için uygulama içinde tutulur. Üçüncü taraf lisans metinleri `THIRD_PARTY_LICENSES` dizinindedir ve her kurulum paketine kopyalanır. `customtkinter` sürümü `vendor/` kopyasıyla birebir sabitlenir (`==5.2.2`); Windows (pip) ve Linux (vendor) paketleri aynı sürümü taşır, `test_packaging` bunu denetler.
 
-Linux sistem tepsisi için ayrıca `python3-xlib`, `python3-gi` ve Ayatana AppIndicator; ses için `pipewire-bin`, `pulseaudio-utils` veya `alsa-utils` paketlerinden biri gerekir. `.deb` paketinde ses biçimi dönüşümü sistemdeki `ffmpeg` ile yapılır. Pardus/Debian depolarında bulunmayan `customtkinter`, `darkdetect` ve `packaging` kütüphaneleri `.deb` paketine `/usr/lib/okul-zili/vendor` altına gömülür (`vendor/README.md`), başlatıcı `PYTHONPATH` verir; sistemin `python3-packaging` paketiyle çakışmaz ve kurulum ağ erişimi gerektirmez. Saat dilimi verisi Linux'ta sistemin `tzdata` paketinden gelir. Kesin sürümler dağıtıma göre değişebilir.
+Linux sistem tepsisi için ayrıca `python3-xlib`, `python3-gi` ve Ayatana AppIndicator; ses için `pulseaudio-utils`, `pipewire-bin` veya `alsa-utils` paketlerinden biri gerekir. `.deb` paketinde ses biçimi dönüşümü sistemdeki `ffmpeg` ile yapılır. Pardus/Debian depolarında bulunmayan `customtkinter`, `darkdetect` ve `packaging` kütüphaneleri `.deb` paketine `/usr/lib/okul-zili/vendor` altına gömülür (`vendor/README.md`), başlatıcı `PYTHONPATH` verir; sistemin `python3-packaging` paketiyle çakışmaz ve kurulum ağ erişimi gerektirmez. Saat dilimi verisi Linux'ta sistemin `tzdata` paketinden gelir. Kesin sürümler dağıtıma göre değişebilir.
 
 ## Üretim araçları
 

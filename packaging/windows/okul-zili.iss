@@ -1,5 +1,5 @@
 #define MyAppName "Okul Zili"
-#define MyAppVersion "0.9.3"
+#define MyAppVersion "0.10.0"
 #define MyAppExeName "OkulZili.exe"
 
 [Setup]

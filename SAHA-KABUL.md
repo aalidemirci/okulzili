@@ -123,7 +123,7 @@ ss -ltn | grep ":8765"
 
 **F. Yayın kapısı**
 
-- **Bugün zil çalma** zil bilgisayarından açıldığında panelde zil düğmeleri ve **KALDIR** düğmesi kapalıydı, nedeni yazılıydı; zil bilgisayarından kaldırılınca açıldı. Panelden **AÇ**ılan sessize alma ise panelden **KALDIR** ile geri alınabildi.
+- **Bugün zil çalma** zil bilgisayarından açıldığında panelde zil düğmeleri ve **Sessize almayı kaldır** düğmesi kapalıydı, nedeni yazılıydı; zil bilgisayarından kaldırılınca açıldı. Panelden **Bugünü sessize al** ile açılan sessize alma ise panelden **Sessize almayı kaldır** ile geri alınabildi.
 - Okul saati dışında (son zilden 60 dakikadan fazla sonra) panelden zil çalınamadı; zil bilgisayarının penceresinden çalınabildi.
 - Tören/İstiklâl Marşı çalarken panelden zil çalınamadı ve yayın panelden durdurulamadı.
 - (Sınav planı varsa) sınav penceresinde panelden zil çalınamadı; "süre bitti" anonsu ertelendiğinde ertelenen saate kadar da çalınamadı.

@@ -5,6 +5,22 @@ import logging
 import threading
 from typing import Any
 
+from .event_log import log_event
+
+
+def _report(problem: str, exc: BaseException | None = None) -> None:
+    """Tepsi sorununu olay günlüğünün kendi biçiminde yazar.
+
+    Düz metin yazılsaydı Olay günlüğü sayfası satırı "okunamayan satır" gösterirdi.
+    """
+    log_event(
+        logging.getLogger("okul_zili"),
+        "sistem_tepsisi_hatasi",
+        level="uyarı",
+        neden=problem,
+        hata=f"{type(exc).__name__}: {exc}" if exc is not None else None,
+    )
+
 
 # Tepsi hazır olma beklemesi (sn). packaging/windows/entrypoint.py'deki 8 sn'lik
 # --tepsi-kontrol bekçisinden kısa kalmalıdır.
@@ -134,6 +150,7 @@ class TrayController:
         self._schedule: Scheduler | None = None
         self._pump_active = False
         self._pump_error_logged = False
+        self._update_error_logged = False
 
     def start(
         self,
@@ -149,7 +166,6 @@ class TrayController:
         parçacığında kalır. Verilmezse (öz-test) çağıran ``pump()``'ı kendisi
         çağırır. GLib arka ucunda ``gi`` içe aktarılamazsa tepsi kullanılmaz.
         """
-        logger = logging.getLogger("okul_zili")
         icon: Any | None = None
         glib: Any | None = None
         try:
@@ -181,16 +197,13 @@ class TrayController:
             )
             icon.run_detached()
             if not icon.okul_wait_ready(ready_timeout):
-                logger.warning(
-                    "Sistem tepsisi %.1f sn içinde hazır olmadı; tepsi kullanılmıyor.",
-                    ready_timeout,
-                )
+                _report(f"{ready_timeout:.0f} sn içinde hazır olmadı; tepsi kullanılmıyor")
                 self._discard_icon(icon)
                 return False
             # pystray'in kurulum iş parçacığının yaptığı iş (bkz. _start_setup).
             icon.visible = True
         except Exception as exc:
-            logger.warning("Sistem tepsisi başlatılamadı: %s", exc)
+            _report("başlatılamadı", exc)
             self._discard_icon(icon)
             return False
         self._icon = icon
@@ -199,7 +212,7 @@ class TrayController:
             try:
                 self._glib_context = glib.MainContext.default()
             except Exception as exc:
-                logger.warning("Sistem tepsisi GLib bağlamı alınamadı: %s", exc)
+                _report("GLib bağlamı alınamadı", exc)
                 self.stop()
                 return False
             # Simgeyi gösteren kuyruk girdileri hemen işlensin.
@@ -223,12 +236,10 @@ class TrayController:
             for _ in range(_PUMP_MAX_EVENTS):
                 if not context.iteration(False):
                     break
-        except Exception:
+        except Exception as exc:
             if not self._pump_error_logged:
                 self._pump_error_logged = True
-                logging.getLogger("okul_zili").exception(
-                    "Sistem tepsisi GLib döngüsü işletilemedi."
-                )
+                _report("GLib döngüsü işletilemedi", exc)
 
     def _pump_tick(self) -> None:
         if not self._pump_active:
@@ -276,20 +287,20 @@ class TrayController:
             self._icon.icon = self._render_icon()
             self._icon.update_menu()
             self._last_status = status
-        except Exception:
-            logging.getLogger("okul_zili").exception(
-                "Sistem tepsisi durumu güncellenemedi."
-            )
+            self._update_error_logged = False
+        except Exception as exc:
+            # Durum saniyede bir yenilenir; süren arızanın yalnız ilki yazılır.
+            if not self._update_error_logged:
+                self._update_error_logged = True
+                _report("durumu güncellenemedi", exc)
 
     def notify(self, message: str, title: str = "Okul Zili") -> None:
         if not self.available or self._icon is None:
             return
         try:
             self._icon.notify(message, title)
-        except Exception:
-            logging.getLogger("okul_zili").exception(
-                "Sistem tepsisi bildirimi gösterilemedi."
-            )
+        except Exception as exc:
+            _report("bildirimi gösterilemedi", exc)
 
     def stop(self) -> None:
         icon, self._icon = self._icon, None
@@ -300,10 +311,8 @@ class TrayController:
         if icon is not None:
             try:
                 icon.stop()
-            except Exception:
-                logging.getLogger("okul_zili").exception(
-                    "Sistem tepsisi kapatılamadı."
-                )
+            except Exception as exc:
+                _report("kapatılamadı", exc)
         # GTK'da durdurma da GLib kuyruğundan geçer; son bir tur işlenir.
         self.pump()
         self._glib_context = None

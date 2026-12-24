@@ -143,13 +143,12 @@ def print_window(hwnd: int, client_only: bool):
 
 
 def capture_one(name: str, destination: Path) -> None:
-    import customtkinter as ctk
-
     from okul_zili import autostart
     from okul_zili.app import OkulZiliApp
     from okul_zili.auth import AuthRepository
     from okul_zili.config import ConfigRepository
     from okul_zili.dialogs import ExamDialog
+    from okul_zili.toolkit import ctk
 
     # Kaynak koddan çalışırken otomatik başlatma denetlenmez; kurulu
     # uygulamanın gösterdiği satır temsil edilir (metin autostart.py'dendir).

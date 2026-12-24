@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from enum import Enum, IntEnum
 import hashlib
+import re
 from pathlib import PurePosixPath
 from typing import Iterable
 
@@ -54,6 +55,35 @@ class RulePriority(IntEnum):
     DATE_SCHEDULE = 60
 
 
+_CLOCK_TEXT = re.compile(r"(\d{1,2})[:.](\d{2})(?::00)?")
+
+
+def parse_clock(text: str) -> time:
+    """Kullanıcının yazdığı saati okur: "8:20", "08:20" ve "08.20" aynı saattir.
+
+    ``time.fromisoformat`` burada kullanılmaz: Python 3.11'den itibaren
+    "08.20"yi 08 saat ve saniyenin beşte biri sayar, zil 20 dakika erken çalardı.
+    """
+    match = _CLOCK_TEXT.fullmatch(text.strip())
+    hour, minute = (int(match.group(1)), int(match.group(2))) if match else (24, 0)
+    if hour > 23 or minute > 59:
+        raise ValueError(f"“{text.strip()}” geçerli bir saat değil. Saati SS:DD biçiminde yazın (ör. 08:20).")
+    return time(hour, minute)
+
+
+def _stored_clock(value: object) -> str:
+    """Kayıtlı ders saatini SS:DD biçimine getirir; eski sürümlerin gevşek yazımı da okunur."""
+    text = str(value)
+    try:
+        return parse_clock(text).strftime("%H:%M")
+    except ValueError:
+        try:
+            return time.fromisoformat(text).strftime("%H:%M")
+        except ValueError:
+            # Doğrulama anlaşılır hata üretsin diye olduğu gibi bırakılır.
+            return text
+
+
 @dataclass(frozen=True, slots=True)
 class SessionSchedule:
     session_id: str = "normal"
@@ -80,9 +110,9 @@ class SessionSchedule:
         if not self.name.strip():
             errors.append(f"{prefix}oturum adı boş olamaz.")
         try:
-            time.fromisoformat(self.first_lesson)
+            parse_clock(self.first_lesson)
         except ValueError:
-            errors.append(f"{prefix}ilk ders saati geçersiz.")
+            errors.append(f"{prefix}ilk ders saati geçersiz; SS:DD biçiminde yazın (ör. 08:20).")
         if not 1 <= self.lesson_count <= 20:
             errors.append(f"{prefix}ders sayısı 1–20 olmalıdır.")
         if not 1 <= self.lesson_minutes <= 180:
@@ -136,7 +166,7 @@ class SessionSchedule:
         return cls(
             session_id=str(raw.get("session_id", "normal")),
             name=str(raw.get("name", "Normal")),
-            first_lesson=str(raw.get("first_lesson", "08:20")),
+            first_lesson=_stored_clock(raw.get("first_lesson", "08:20")),
             lesson_count=int(raw.get("lesson_count", 8)),
             lesson_minutes=int(raw.get("lesson_minutes", 40)),
             break_minutes=int(raw.get("break_minutes", 10)),
@@ -195,7 +225,7 @@ class DaySchedule:
         bounds: list[tuple[int, int, str, int]] = []
         for session in sessions:
             try:
-                parsed = time.fromisoformat(session.first_lesson)
+                parsed = parse_clock(session.first_lesson)
             except ValueError:
                 continue
             cursor = parsed.hour * 60 + parsed.minute
@@ -237,7 +267,7 @@ class DaySchedule:
     @classmethod
     def from_dict(cls, raw: dict[str, object]) -> "DaySchedule":
         return cls(
-            first_lesson=str(raw.get("first_lesson", "08:20")),
+            first_lesson=_stored_clock(raw.get("first_lesson", "08:20")),
             lesson_count=int(raw.get("lesson_count", 8)),
             lesson_minutes=int(raw.get("lesson_minutes", 40)),
             break_minutes=int(raw.get("break_minutes", 10)),

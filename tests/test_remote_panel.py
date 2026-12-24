@@ -663,7 +663,7 @@ class AccessControlTests(PanelTestCase):
 
     def test_unauthenticated_action_is_redirected_and_not_executed(self) -> None:
         reply = self.post("/eylem/zil", {"csrf": "x", "ses": "ogrenci"})
-        self.assertEqual((303, "/giris"), (reply.status, reply.header("location")))
+        self.assertEqual((303, "/giris?m=oturum"), (reply.status, reply.header("location")))
         self.assertEqual([], self.service.calls)
 
     def test_wrong_host_is_421_with_empty_body_before_authentication(self) -> None:
@@ -791,7 +791,7 @@ class AccessControlTests(PanelTestCase):
         self.assertEqual(401, self.request("GET", "/durum.json", cookie=cookie).status)
         self.assertEqual(303, self.request("GET", "/", cookie=cookie).status)
         expired = self.post("/eylem/zil", {"csrf": csrf, "ses": "ogrenci"}, cookie=cookie)
-        self.assertEqual((303, "/giris"), (expired.status, expired.header("location")))
+        self.assertEqual((303, "/giris?m=oturum"), (expired.status, expired.header("location")))
         self.assertEqual([], self.service.calls)
 
     def test_absolute_session_limit(self) -> None:
@@ -2538,13 +2538,16 @@ class PanelPageTests(PanelTestCase):
         text = self.request("GET", "/", cookie=cookie).text
         self.assertIn('<html lang="tr">', text)
         self.assertIn("30.11.2026 10:00:00", text)
-        self.assertIn("3. ders giriş — 10:12 (12 dk 5 sn sonra)", text)
+        self.assertIn('id="sonraki-saat">10:12<', text)
+        self.assertIn('id="sonraki-ad">3. ders giriş<', text)
+        self.assertIn('id="sonraki-sure">12 dk 5 sn sonra<', text)
         self.assertIn("Çalan ses yok.", text)
         self.assertIn("Ziller etkin", text)
         self.assertIn("Kalan erteleme hakkı: 3 kez, 25 dk.", text)
         self.assertIn("Sonraki zili 5 dk ertele", text)
-        self.assertIn("Bugün zil çalma: AÇ", text)
-        self.assertIn("Bugün zil çalma: KALDIR", text)
+        # Yalnız o an işe yarayan sessize alma düğmesi görünür.
+        self.assertIn('id="form-sustur">', text)
+        self.assertIn('id="form-kaldir" hidden>', text)
         self.assertIn(f'name="csrf" value="{csrf}"', text)
         # Yalnız güvenli sesler düğme olarak sunulur; duraklatma sunulmaz.
         offered = re.findall(r'name="ses" value="([^"]*)"', text)
@@ -2574,7 +2577,7 @@ class PanelPageTests(PanelTestCase):
             notices=({"level": "uyarı", "message": "Zil kaçırıldı", "time": "09:40:00"},),
         )
         text = self.request("GET", "/", cookie=cookie).text
-        self.assertIn("Bugün zil çalma: AÇIK", text)
+        self.assertIn("Bugün ziller sessizde", text)
         self.assertIn("Ziller duraklatılmış", text)
         self.assertIn("Öğrenci zili · panelden · başlangıç 09:59:58", text)
         self.assertIn("Yaklaşan zil yok.", text)
@@ -2583,9 +2586,29 @@ class PanelPageTests(PanelTestCase):
 
     def test_next_day_event_shows_date(self) -> None:
         view = remote_panel._view(snapshot(next_event_time="2026-12-01T08:30:00"))
-        self.assertEqual("3. ders giriş — 01.12.2026 08:30 (22 sa 30 dk sonra)", view["sonraki"])
+        self.assertEqual(
+            {"saat": "yarın 08:30", "ad": "3. ders giriş", "sure": "22 sa 30 dk sonra"}, view["sonraki"]
+        )
+        for stamp, expected in (
+            ("2026-12-04T08:30:00", "Cuma 08:30"),
+            ("2026-12-07T08:30:00", "07.12.2026 08:30"),
+        ):
+            self.assertEqual(expected, remote_panel._view(snapshot(next_event_time=stamp))["sonraki"]["saat"])
         self.assertEqual("şimdi", remote_panel._countdown(-5))
         self.assertEqual("59 sn sonra", remote_panel._countdown(59.9))
+
+    def test_no_countdown_for_a_bell_that_will_not_ring(self) -> None:
+        # Geri sayım "zil çalacak" demektir; sessize alınmış ya da duraklatılmışken yanıltır.
+        muted = remote_panel._view(snapshot(muted_today=True))["sonraki"]
+        self.assertEqual(("10:12", "çalmayacak (bugün sessizde)"), (muted["saat"], muted["sure"]))
+        paused = remote_panel._view(snapshot(paused=True))["sonraki"]
+        self.assertEqual("çalmayacak (ziller duraklatıldı)", paused["sure"])
+        # Sessize alma yalnız bugünü kapsar; yarının zili çalacaktır.
+        tomorrow = remote_panel._view(snapshot(muted_today=True, next_event_time="2026-12-01T08:30:00"))
+        self.assertEqual("22 sa 30 dk sonra", tomorrow["sonraki"]["sure"])
+
+    def test_recess_music_is_reported_as_playing(self) -> None:
+        self.assertEqual("Teneffüs müziği", remote_panel._view(snapshot(music_playing=True))["calan"])
 
     def test_dynamic_text_is_escaped_everywhere(self) -> None:
         cookie, csrf = self.open_session()
@@ -2614,7 +2637,7 @@ class PanelPageTests(PanelTestCase):
         self.assertNotIn(b"<", status.body)
         payload = json.loads(status.body)
         self.assertEqual(XSS, payload["school_name"])
-        self.assertIn(XSS, payload["gorunum"]["sonraki"])
+        self.assertEqual(XSS, payload["gorunum"]["sonraki"]["ad"])
 
     def test_status_json_shape(self) -> None:
         cookie, _ = self.open_session()
@@ -2627,7 +2650,7 @@ class PanelPageTests(PanelTestCase):
             {"saat", "sonraki", "calan", "rozetler", "erteleme", "bildirimler", "zil", "sustur"},
             set(payload["gorunum"]),
         )
-        self.assertEqual({"kaldirilabilir": True, "neden": ""}, payload["gorunum"]["sustur"])
+        self.assertEqual({"acik": False, "kaldirilabilir": True, "neden": ""}, payload["gorunum"]["sustur"])
         self.assertEqual([{"tur": "tamam", "metin": "Ziller etkin"}], payload["gorunum"]["rozetler"])
         # Yayın kapısı (K10) açık: düğmeler etkin, gerekçe yok.
         self.assertEqual({"izinli": True, "neden": ""}, payload["gorunum"]["zil"])
@@ -2644,13 +2667,13 @@ class PanelPageTests(PanelTestCase):
         page = self.request("GET", "/", cookie=cookie).text
         self.assertIn('<button class="ikincil" id="sustur-kaldir" disabled>', page)
         self.assertNotIn('id="sustur-neden" hidden', page)
-        self.assertIn("zil bilgisayarından açıldı; panelden kaldırılamaz", page)
-        # "AÇ", "Sesi durdur" ve erteleme açık kalır.
+        self.assertIn("zil bilgisayarından sessize alındı; panelden kaldırılamaz", page)
+        # "Sesi durdur" ve erteleme açık kalır.
         today = page.split("<h2>Bugün</h2>", 1)[1].split("</section>", 1)[0]
         self.assertEqual(1, today.count("disabled"))
         payload = json.loads(self.request("GET", "/durum.json", cookie=cookie).body)
         self.assertEqual(
-            {"kaldirilabilir": False, "neden": UNMUTE_REFUSED_MESSAGE}, payload["gorunum"]["sustur"]
+            {"acik": True, "kaldirilabilir": False, "neden": UNMUTE_REFUSED_MESSAGE}, payload["gorunum"]["sustur"]
         )
         self.assertFalse(payload["unmute_allowed"])
         script = (Path(remote_panel.__file__).parent / "assets" / "panel" / "panel.js").read_text(encoding="utf-8")
@@ -2674,8 +2697,8 @@ class PanelPageTests(PanelTestCase):
         self.assertIn("Okul saati dışında panelden zil çalınamaz &lt;b&gt;</p>", page)
         self.assertNotIn('id="zil-neden" hidden', page)
         # "Sesi durdur" ve öbür eylemler açık kalır.
-        rest = page.split("<h2>Ses</h2>", 1)[1]
-        self.assertNotIn("disabled", rest)
+        self.assertIn("Sesi durdur</button>", page)
+        self.assertNotIn("disabled", page.replace(ring_section, ""))
         payload = json.loads(self.request("GET", "/durum.json", cookie=cookie).body)
         self.assertEqual({"izinli": False, "neden": reason}, payload["gorunum"]["zil"])
         self.assertEqual("kapi_saat_disi", payload["ring"]["code"])
@@ -2720,6 +2743,10 @@ class ActionTests(PanelTestCase):
         second = self.post("/eylem/zil", fields, cookie=cookie)
         self.assertEqual(303, second.status)
         self.assertEqual(1, len(self.service.calls))
+        # Çift tıklamada ilk isteğin sonucu gösterilir, uyarı onu ezmez.
+        self.assertIn("İşlem yapıldı.", self.request("GET", "/", cookie=cookie).text)
+        self.post("/eylem/zil", fields, cookie=cookie)
+        self.assertEqual(1, len(self.service.calls))
         self.assertIn(
             "Aynı istek az önce alındı; yinelenmedi.", self.request("GET", "/", cookie=cookie).text
         )
@@ -2731,6 +2758,16 @@ class ActionTests(PanelTestCase):
         self.clock.advance(0.2)
         self.post("/eylem/zil", fields, cookie=cookie)
         self.assertEqual(4, len(self.service.calls))
+
+    def test_refused_action_can_be_retried_at_once(self) -> None:
+        cookie, csrf = self.open_session()
+        fields = {"csrf": csrf, "ses": "ogrenci"}
+        self.service.result = ServiceResult(False, "mesgul", "Başka bir zil çalıyor.")
+        self.post("/eylem/zil", fields, cookie=cookie)
+        self.service.result = ServiceResult(True, "tamam", "Öğrenci zili çalınıyor.")
+        self.post("/eylem/zil", fields, cookie=cookie)
+        self.assertEqual(2, len(self.service.calls))
+        self.assertIn("Öğrenci zili çalınıyor.", self.request("GET", "/", cookie=cookie).text)
 
     def test_stop_and_mute_are_never_swallowed_as_duplicates(self) -> None:
         # Durdurma ve susturma hedef durumludur: yinelenmesi zararsız, yutulması
@@ -2750,6 +2787,7 @@ class ActionTests(PanelTestCase):
         self.assertEqual(2, [call[0] for call in self.service.calls].count("set_muted_today"))
         # Yan etkisi yinelenen erteleme korunur.
         self.post("/eylem/ertele", {"csrf": csrf}, cookie=cookie)
+        self.request("GET", "/", cookie=cookie)
         self.post("/eylem/ertele", {"csrf": csrf}, cookie=cookie)
         self.assertEqual(1, [call[0] for call in self.service.calls].count("defer_next"))
         self.assertIn("yinelenmedi", self.request("GET", "/", cookie=cookie).text)
@@ -2868,7 +2906,7 @@ class RealServiceTests(PanelMixin, ServiceTestCase):
         cookie, csrf = self.login()
         self.post("/eylem/sustur", {"csrf": csrf, "hedef": "ac"}, cookie=cookie)
         self.assertTrue(self.scheduler.is_muted(self.clock.now()))
-        self.assertIn("Bugün zil çalma: AÇIK", self.request("GET", "/", cookie=cookie).text)
+        self.assertIn("Bugün ziller sessizde", self.request("GET", "/", cookie=cookie).text)
         self.post("/eylem/sustur", {"csrf": csrf, "hedef": "kapat"}, cookie=cookie)
         self.assertFalse(self.scheduler.is_muted(self.clock.now()))
         self.post("/eylem/ertele", {"csrf": csrf}, cookie=cookie)
@@ -3144,7 +3182,7 @@ class LifecycleTests(PanelMixin, unittest.TestCase):
                 self.assertEqual(status, reply.status)
                 self.assert_security_headers(reply)
                 if status == 303:
-                    self.assertEqual("/giris", reply.header("location"))
+                    self.assertEqual("/giris?m=oturum", reply.header("location"))
         # İşleyici yanıtı gönderdikten hemen sonra yuvayı bırakır (gövde beklemez).
         deadline = time.monotonic() + TIMEOUT
         while self.server.active_connections and time.monotonic() < deadline:
