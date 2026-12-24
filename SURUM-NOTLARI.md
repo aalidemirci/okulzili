@@ -1,8 +1,14 @@
 # Sürüm Notları
 
-## Yayımlanmamış değişiklikler — Yeni arayüz ve genel denetim
+## 0.10.0 — Yeni arayüz ve genel denetim
 
-Ayar dosyalarının biçimi değişmedi; 0.9.3'ten geçişte ayarlar, programlar ve günlükler korunur. Sürüm numarası yayın hazırlığında yükseltilecektir.
+Arayüz baştan düzenlendi; zil motoru, ses, yedek ve yerel panel denetlenip bulunan hatalar giderildi. Ayar dosyalarının biçimi değişmedi: 0.9.3'ten yükseltmede ayarlar, programlar ve günlükler korunur.
+
+### Yükseltirken
+
+- **Elle yazılmış saatleri kontrol edin.** Daha önce bir saati noktayla ("08.20") yazdıysanız 08:00 olarak kaydedilmiş olabilir. Yükseltme kayıtlı zilleri değiştirmez. **Ders zilleri** sayfasında formdaki ilk ders saatini tablodaki zillerle karşılaştırın; farklıysa **Oturumu hesapla ve kaydet** düğmesine basın. Eklediğiniz tören ve anonslarla **Tatil ve törenler** sayfasındaki saatlere de bakın.
+- **Bayram tarihlerini girin.** Ramazan ya da Kurban Bayramı tarihi eksikse **Sistem kontrolü** artık uyarır.
+- **Linux'ta yeni bağımlılık:** paket `python3-pil.imagetk` ister. İnternete bağlı bilgisayarda `apt` kendisi kurar; internetsiz bilgisayar için çevrimdışı kurulum belleğini bu sürümle yeniden hazırlayın (KURULUM.md, "İnternetsiz kurulum").
 
 ### Arayüz
 
@@ -33,7 +39,7 @@ Ayar dosyalarının biçimi değişmedi; 0.9.3'ten geçişte ayarlar, programlar
 - **Sistem kontrolü** Ramazan ya da Kurban Bayramı tarihi girilmemişse uyarır: girilmezse bayramda ders zilleri çalar.
 - **Linux paketi** `python3-pil.imagetk` bağımlılığını da ister (eksikse pencere açılmıyordu); `build-deb.sh` otomatik başlatma dosyasını doğru adla kurar.
 
-> **Saha notu:** yeni görünüm bu ortamda sanal ekranla (açık ve koyu tema; %100, %125 ve %150 ölçek) denetlendi. Gerçek Windows ve Pardus masaüstünde, gerçek ses kartıyla henüz denenmedi.
+> **Saha notu:** yeni görünüm Linux'ta sanal ekranla (açık ve koyu tema; %100, %125 ve %150 ölçek) denetlendi. Gerçek Windows ve Pardus masaüstünde, gerçek ses kartıyla henüz denenmedi.
 
 ## 0.9.3 — Kalıcı durum şeridi ve arayüz iyileştirmesi
 
