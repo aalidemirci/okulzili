@@ -20,6 +20,9 @@ Paketleme: Windows `packaging\windows\build.ps1` (önce testleri koşar, sonra
 PyInstaller + Inno Setup 6); Linux `python tools/build_deb.py`. CI
 (`.github/workflows/testler.yml`) Ubuntu'da Python 3.10/3.11/3.12, Windows'ta
 3.12 ile bağımlılıkları `pip install -e .` ile kurup unittest koşar.
+`.github/workflows/paketler.yml` yayın paketlerini GitHub'da üretir (Windows
+çalıştırıcısı; `build.ps1` + deneme kurulumu + `build_deb.py`): elle, `v*`
+etiketinde ve paketlemeye/sürüme dokunan PR'da koşar; yayın oluşturmaz.
 
 **Bu makinede yorumlayıcı:** PATH'teki `python` 3.11'dir ve bağımlılıkları
 yoktur; `.venv` 3.13'tür ve PyInstaller içermez. Testleri ve derlemeyi
@@ -66,6 +69,9 @@ yoktur; `.venv` 3.13'tür ve PyInstaller içermez. Testleri ve derlemeyi
 
 1. Sürümü `src/okul_zili/__init__.py`'de yükselt, SURUM-NOTLARI.md'ye bölüm
    ekle, tüm testler geçsin.
+   **2 ve 3. adımların yerine** GitHub'da Actions → **Paketler** → *Run
+   workflow* (`main`) kullanılabilir; dört dosya çalışmanın altındaki
+   `okul-zili-<sürüm>` arşivinden iner.
 2. Derle: `python tools/build_deb.py` + `packaging\windows\build.ps1`; paketli
    exe'nin öz-testlerini (tepsi dahil) koş.
 3. Taşınabilir zip (`Compress-Archive dist\OkulZili-Windows-x64`) ve

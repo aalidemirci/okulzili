@@ -431,6 +431,26 @@ class PackagingDefinitionTests(unittest.TestCase):
             self.assertIn(f'"{version}"', workflow)
         self.assertIn("windows-latest", workflow)
 
+    def test_package_workflow_builds_and_verifies_without_publishing(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "paketler.yml").read_text(encoding="utf-8")
+        # Derleme ve doğrulama tek kaynaktandır: yerelde de kullanılan betikler.
+        steps = (
+            r".\packaging\windows\build.ps1",
+            r".\tools\verify-windows-install.ps1 -SesCihaziYok",
+            r"tools\build_deb.py",
+            "SHA256SUMS-",
+            "actions/upload-artifact",
+        )
+        positions = [workflow.index(step) for step in steps]
+        self.assertEqual(sorted(positions), positions)
+        self.assertIn('python-version: "3.12"', workflow)
+        self.assertIn("pip install -e .", workflow)
+        # Etiket koddaki sürümle eşleşmezse derleme durur.
+        self.assertIn('-ne "v$version"', workflow)
+        # İş akışı depoya yazamaz; yayını proje sahibi açar.
+        self.assertIn("permissions:\n  contents: read\n", workflow)
+        self.assertNotIn(": write", workflow)
+
     def test_vendored_customtkinter_matches_pinned_and_installed_version(self) -> None:
         # 8.3: Windows paketi pip kopyasını, Linux paketi vendor kopyasını taşır;
         # ikisi ayrışırsa arayüz iki platformda farklı davranır.

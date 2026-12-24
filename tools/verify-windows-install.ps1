@@ -1,5 +1,7 @@
 ﻿param(
-    [string]$InstallDir = "$env:ProgramFiles\Okul Zili"
+    [string]$InstallDir = "$env:ProgramFiles\Okul Zili",
+    # Yalnız ses kartı olmayan derleme makinesi (GitHub) için; okulda kullanılmaz.
+    [switch]$SesCihaziYok
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,6 +24,10 @@ if (-not (Test-Path -LiteralPath $executable)) {
         }
     }
     foreach ($argument in @("--paket-kontrol", "--tepsi-kontrol", "--ilk-kurulum-kontrol", "--istisna-kontrol", "--sinav-kontrol", "--baslangic-kontrol", "--giris-penceresi-kontrol", "--arayuz-kontrol", "--gozetimsiz-kontrol", "--ses-cihazi-kontrol", "--panel-kontrol")) {
+        if ($SesCihaziYok -and $argument -eq "--ses-cihazi-kontrol") {
+            Write-Output "ATLANDI: $argument (ses kartı yok)"
+            continue
+        }
         $process = Start-Process -FilePath $executable -ArgumentList $argument -PassThru -WindowStyle Hidden
         if (-not $process.WaitForExit(10000)) {
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
@@ -57,5 +63,6 @@ if ($failures.Count -gt 0) {
     exit 1
 }
 
-Write-Output "BAŞARILI: Windows kurulum, otomatik başlatma, başlangıç penceresi, tepsi, arayüz, yerel panel ve ses cihazı kontrolleri geçti."
+$audioText = if ($SesCihaziYok) { "" } else { " ve ses cihazı" }
+Write-Output "BAŞARILI: Windows kurulum, otomatik başlatma, başlangıç penceresi, tepsi, arayüz, yerel panel$audioText kontrolleri geçti."
 exit 0
