@@ -39,7 +39,7 @@ Arayüz baştan düzenlendi; zil motoru, ses, yedek ve yerel panel denetlenip bu
 - **Sistem kontrolü** Ramazan ya da Kurban Bayramı tarihi girilmemişse uyarır: girilmezse bayramda ders zilleri çalar.
 - **Linux paketi** `python3-pil.imagetk` bağımlılığını da ister (eksikse pencere açılmıyordu); `build-deb.sh` otomatik başlatma dosyasını doğru adla kurar.
 
-> **Saha notu:** yeni görünüm Linux'ta sanal ekranla (açık ve koyu tema; %100, %125 ve %150 ölçek) denetlendi. Gerçek Windows ve Pardus masaüstünde, gerçek ses kartıyla henüz denenmedi.
+> **Saha notu:** yeni görünüm Linux'ta sanal ekranla (açık ve koyu tema; %100, %125 ve %150 ölçek) denetlendi. Windows 11'de (%150 ölçek) sayfalar gözle denetlendi; paketli program zamanı gelen zili gerçek ses kartından çaldı. Gerçek Pardus masaüstünde ve okulun ses düzeninde henüz denenmedi.
 
 ## 0.9.3 — Kalıcı durum şeridi ve arayüz iyileştirmesi
 
