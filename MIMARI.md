@@ -55,7 +55,7 @@ Arayüz:
 - `dialogs.py`: SafeModalToplevel tabanı, Türkçe etiket sözlükleri ve tüm modal pencereler
 - `tray.py`: Sistem tepsisi yaşam döngüsü, durum simgesi ve hızlı eylemler
 - `day_view.py`: Tk'siz görünüm hesapları: günün ders/ara aralıkları, zil listesi durumları, takvimde gün türü, program tablosunda ders–zil eşlemesi (`lesson_slots`)
-- `widgets.py`: Ortak öğeler: tablo (`DataTable`), gün şeridi (`DayRibbon`), yıl takvimi (`YearCalendar`), geçici bildirim (`Toast`)
+- `widgets.py`: Ortak öğeler: tablo (`DataTable`; sütun genişlikleri ekran ölçeğini izler), gün şeridi (`DayRibbon`), yıl takvimi (`YearCalendar`), geçici bildirim (`Toast`)
 - `icons.py`: Pillow ile çizilen çizgi simgeler (yazı tipinden bağımsız)
 - `toolkit.py`: customtkinter'ın tek içe aktarma noktası; Linux'ta yazı tipi kurulumunu güvenli yapar
 - `ui_theme.py`: Renk paleti, tema çözümü, görünüm kaydı, platforma göre yazı tipi aileleri ve Tk'siz arayüz kuralları: işletim durumu şeridi (`operational_banner`), geri sayım/süre biçimi (`format_countdown`, `format_elapsed`), olay günlüğü süzgeci (`filter_log_records`)

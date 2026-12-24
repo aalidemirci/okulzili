@@ -1723,7 +1723,7 @@ class OkulZiliApp:
         for index, (key, label) in enumerate((
             ("first_lesson", "İlk ders (SS:DD)"), ("lesson_count", "Ders sayısı"),
             ("lesson_minutes", "Ders süresi (dk)"), ("break_minutes", "Teneffüs (dk)"),
-            ("lunch_after", "Uzun ara kaçıncı dersten sonra?"), ("lunch_minutes", "Uzun ara (dk)"),
+            ("lunch_after", "Uzun aradan önceki ders"), ("lunch_minutes", "Uzun ara (dk)"),
             ("block_sizes", "Blok düzeni"),
         )):
             field = ctk.CTkFrame(fields_grid, fg_color="transparent")
@@ -1766,7 +1766,7 @@ class OkulZiliApp:
         # kaydırma alanı oluşturmaz.
         self.schedule_table = self._add_table(
             table_card,
-            (("lesson", "Ders", 132, True), ("student", "Öğrenci", 74, True), ("teacher", "Öğretmen", 82, True), ("transition", "Kısa zil", 82, True), ("end", "Bitiş", 66, True), ("break", "Sonraki ara", 118, True)),
+            (("lesson", "Ders", 200, True), ("student", "Öğrenci", 64, True), ("teacher", "Öğretmen", 74, True), ("transition", "Kısa zil", 64, True), ("end", "Bitiş", 54, True), ("break", "Sonraki ara", 108, True)),
             style="Schedule.Treeview",
             scroll=False,
             border=False,

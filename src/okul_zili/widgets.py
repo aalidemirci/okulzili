@@ -113,7 +113,9 @@ class DataTable(ctk.CTkFrame):
         for key, label, width, stretch in columns:
             anchor = "center" if key in middle else "w"
             self.tree.heading(key, text=label, anchor=anchor)
-            self.tree.column(key, width=width, minwidth=min(width, 60), stretch=stretch, anchor=anchor)
+            self.tree.column(key, stretch=stretch, anchor=anchor)
+        self._column_widths = {key: width for key, _label, width, _stretch in columns}
+        self._scale_columns()
         inset = 8 if border else 0
         self.tree.grid(row=0, column=0, sticky="nsew", padx=(inset, 4 if border else 0), pady=inset)
         self.scrollbar: ctk.CTkScrollbar | None = None
@@ -122,6 +124,21 @@ class DataTable(ctk.CTkFrame):
             self.tree.configure(yscrollcommand=self._on_scroll)
         self.empty_label = ctk.CTkLabel(self, text="", text_color=MUTED, fg_color=SURFACE, justify="center", wraplength=560, font=ui_font(13))
         self.apply_theme()
+
+    def _scale_columns(self) -> None:
+        """Sütun genişliklerini ekran ölçeğine uydurur.
+
+        ttk genişliği ham pikseldir; yazı tipi ise ölçekle büyür. Çarpılmazsa
+        %125–150 ölçekli ekranda hücre metinleri kesilir.
+        """
+        scale = scaling_of(self)
+        for key, width in self._column_widths.items():
+            self.tree.column(key, width=round(width * scale), minwidth=round(min(width, 60) * scale))
+
+    def _set_scaling(self, *args: object, **kwargs: object) -> None:
+        # Pencere farklı ölçekli bir ekrana taşınınca CTk bu yöntemi çağırır.
+        super()._set_scaling(*args, **kwargs)
+        self._scale_columns()
 
     def _on_scroll(self, first: str, last: str) -> None:
         bar = self.scrollbar
