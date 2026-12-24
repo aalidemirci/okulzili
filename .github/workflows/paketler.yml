@@ -1,0 +1,95 @@
+# Yayın paketlerini üretir: Windows kurucusu, taşınabilir zip, Pardus/Ubuntu
+# .deb paketi ve SHA256SUMS. Dosyalar çalışmanın "Artifacts" bölümünden iner;
+# iş akışı etiket ya da GitHub Release oluşturmaz ve depoya yazamaz.
+name: Paketler
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  # Paketlemeye dokunan ya da sürüm yükselten PR'da derleme önceden sınanır.
+  pull_request:
+    paths:
+      - ".github/workflows/paketler.yml"
+      - "packaging/**"
+      - "pyproject.toml"
+      - "src/okul_zili/__init__.py"
+      - "tools/build_deb.py"
+      - "tools/verify-windows-install.ps1"
+
+permissions:
+  contents: read
+
+jobs:
+  paketler:
+    name: Windows ve Linux paketleri
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Sürümü oku ve etiketle karşılaştır
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $version = python -c "import sys; sys.path.insert(0, 'src'); from okul_zili import __version__; print(__version__)"
+          if ($LASTEXITCODE -ne 0 -or -not $version) { throw "Sürüm okunamadı." }
+          if ($env:REF_TYPE -eq "tag" -and $env:REF_NAME -ne "v$version") {
+            throw "Etiket ($env:REF_NAME) koddaki sürümle (v$version) eşleşmiyor."
+          }
+          "SURUM=$version" >> $env:GITHUB_ENV
+          Write-Host "Sürüm: $version"
+      # build.ps1 yorumlayıcıyı önce .venv içinde arar. Bağımlılıkların tek
+      # kaynağı pyproject.toml'dur; PyInstaller yalnız derleme aracıdır.
+      - name: Derleme ortamını kur
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install -e . "pyinstaller>=6.11,<7"
+          if ($LASTEXITCODE -ne 0) { throw "Bağımlılıklar kurulamadı." }
+      - name: Testleri koş ve Windows paketini derle
+        shell: powershell
+        run: .\packaging\windows\build.ps1
+      # Kurucu gerçekten kurulur ve kurulu exe'nin öz-testleri koşar. Sanal
+      # makinede ses kartı olmadığı için yalnız ses çıkışı denetimi atlanır.
+      - name: Kurucuyu dene ve kurulumu doğrula
+        shell: powershell
+        run: |
+          $setup = Start-Process "dist\installer\OkulZili-Kurulum-$env:SURUM.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru
+          if (-not $setup.WaitForExit(300000)) { throw "Kurulum zaman asimi." }
+          if ($setup.ExitCode -ne 0) { throw "Kurulum basarisiz: $($setup.ExitCode)" }
+          .\tools\verify-windows-install.ps1 -SesCihaziYok
+          if ($LASTEXITCODE -ne 0) { throw "Kurulum dogrulamasi basarisiz." }
+      - name: Kaldırmayı dene
+        shell: powershell
+        run: |
+          $uninstall = Start-Process "$env:ProgramFiles\Okul Zili\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru -Wait
+          if ($uninstall.ExitCode -ne 0) { throw "Kaldirma basarisiz: $($uninstall.ExitCode)" }
+          if (Test-Path "$env:ProgramFiles\Okul Zili\OkulZili.exe") { throw "Kaldirma sonrasi uygulama dosyasi duruyor." }
+          if (Get-ScheduledTask -TaskName "Okul Zili" -ErrorAction SilentlyContinue) { throw "Kaldirma sonrasi gorev duruyor." }
+      - name: Dosyaları topla ve SHA-256 değerlerini yaz
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory yayin | Out-Null
+          .\.venv\Scripts\python.exe tools\build_deb.py --output "yayin\okul-zili_${env:SURUM}_all.deb"
+          if ($LASTEXITCODE -ne 0) { throw "Linux paketi üretilemedi." }
+          Copy-Item "dist\installer\OkulZili-Kurulum-$env:SURUM.exe" yayin
+          Compress-Archive dist\OkulZili-Windows-x64 "yayin\OkulZili-Tasinabilir-$env:SURUM.zip"
+          $lines = Get-ChildItem yayin -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+          }
+          if ($lines.Count -ne 3) { throw "Üç paket bekleniyordu: $($lines.Count)" }
+          [IO.File]::WriteAllText("$PWD\yayin\SHA256SUMS-$env:SURUM.txt", ($lines -join "`n") + "`n")
+          $lines
+          "### Okul Zili $env:SURUM paketleri`n`n``````text`n$($lines -join "`n")`n``````" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: okul-zili-${{ env.SURUM }}
+          path: yayin/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
