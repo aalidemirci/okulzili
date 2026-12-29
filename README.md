@@ -43,11 +43,11 @@ Okul Zili; Windows ve Linux üzerinde çevrimdışı çalışan, Türkçe masaü
 
 ## Ağ kullanımı
 
-Uygulama çevrimdışı çalışır. Dışarıya yalnız üç durumda bağlanır: yöneticinin elle başlattığı MEB ses indirmesi, varsayılan kapalı saat karşılaştırması ve kapatılabilen haftalık sürüm numarası denetimi; hiçbiri okul, kişi ya da bilgisayar bilgisi göndermez. Bağlantı kabul ettiği tek yer isteğe bağlı yerel paneldir: varsayılan kapalıdır ve kapalıyken hiçbir kapı dinlenmez. Ayrıntılı beyan [MIMARI.md](MIMARI.md) "Ağ kullanımı" bölümünde, güvenlik açığı bildirme yolu ve tehdit modeli özeti [SECURITY.md](SECURITY.md) dosyasındadır.
+Uygulama çevrimdışı çalışır. Dışarıya yalnız üç durumda bağlanır: yöneticinin elle başlattığı MEB ses indirmesi (bu sürümde indirme adresi tanımlı ses yoktur, bu yol kullanılmaz), varsayılan kapalı saat karşılaştırması ve kapatılabilen haftalık sürüm numarası denetimi; hiçbiri okul, kişi ya da bilgisayar bilgisi göndermez. Bağlantı kabul ettiği tek yer isteğe bağlı yerel paneldir: varsayılan kapalıdır ve kapalıyken hiçbir kapı dinlenmez. Ayrıntılı beyan [MIMARI.md](MIMARI.md) "Ağ kullanımı" bölümünde, güvenlik açığı bildirme yolu ve tehdit modeli özeti [SECURITY.md](SECURITY.md) dosyasındadır.
 
 ## Sistem gereksinimleri
 
-Kaynak koddan çalıştırmak için Python 3.10 veya üzeri ve Tk gerekir. Windows paketi Python çalışma zamanını içerir. Linux paketinde `python3`, `python3-tk` ve kullanılabilir ses ortamına göre `pipewire-bin`, `pulseaudio-utils` veya `alsa-utils` gerekir.
+Kaynak koddan çalıştırmak için Python 3.10 veya üzeri ve Tk gerekir. Windows paketi Python çalışma zamanını içerir. Linux paketi `python3`, `python3-tk`, `python3-pil`, `python3-pil.imagetk`, `python3-six`, `python3-xlib`, `python3-gi`, `gir1.2-ayatanaappindicator3-0.1`, `tzdata`, `ffmpeg` ve kullanılabilir ses ortamına göre `pipewire-bin`, `pulseaudio-utils` veya `alsa-utils` ister.
 
 ## Geliştirici hızlı başlangıcı
 

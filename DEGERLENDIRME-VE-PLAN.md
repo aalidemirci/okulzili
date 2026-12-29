@@ -238,22 +238,26 @@ başarısızlığı önce gösteren bir regresyon testi eşlik etsin.
 ### Faz 0 — Veri kaybını ve sessiz arızayı durdur (acil, Windows dahil)
 Bunlar bugünkü Windows kullanıcısını da etkiliyor; sürüm beklemeden yapılmalı.
 
-- [ ] **Y1** — `_update_settings`'te `weekly_schedule`'ı sıfırdan üretmeyi bırak.
+> **Durum:** Faz 0 tamamlandı (yukarıdaki "Faz 0 tamam" kaydı); maddeler
+> özgün hâlleriyle duruyor.
+
+- [x] **Y1** — `_update_settings`'te `weekly_schedule`'ı sıfırdan üretmeyi bırak.
   Yalnız `preparation_enabled` değiştiyse mevcut olay listesini dönüştür;
   `day_schedules`'ta olmayan günlerin girdilerini koru. Regresyon testi: elle
   anons ekle → ses düzeyini kaydet → anonsun durduğunu doğrula.
-- [ ] **Y3** — `_drain_notices` ve `_refresh_dashboard` gövdelerini `try/finally`
+- [x] **Y3** — `_drain_notices` ve `_refresh_dashboard` gövdelerini `try/finally`
   içine al, `after(200)` çağrısını `finally`'de yap. `_refresh_logs` ve
   `pilot_log.analyze_files`'ta `read_text(errors="replace")` + `UnicodeDecodeError`
   yakala.
-- [ ] **Y4** — Kritik bildirimi modal yerine kalıcı uyarı şeridi + `tray.notify`
+- [x] **Y4** — Kritik bildirimi modal yerine kalıcı uyarı şeridi + `tray.notify`
   ile göster; modal gerekiyorsa tekilleştir ve günlük/müzik kararını pencereden
   **önce** tamamla. Aynı hata için tekrar pencere açma.
-- [ ] **O5** — `_save_config` başarısızsa kayıt öncesi `config` kopyasına geri
+- [x] **O5** — `_save_config` başarısızsa kayıt öncesi `config` kopyasına geri
   dön ve `_refresh_all` ile ekranı eski duruma çiz.
-- [ ] **O6** — "Başka zil çalıyor" sonucunda olayı `mark` etme; tolerans dolana
+- [x] **O6** — "Başka zil çalıyor" sonucunda olayı `mark` etme; tolerans dolana
   dek yeniden denensin (`PlaybackResult`'a `busy` alanı ekle).
-- [ ] **Saygı duruşu (saha bulgusu)** — İki adım: (a) bu makinede Sesler
+- [x] **Saygı duruşu (saha bulgusu)** — (a) yapıldı, (b) saha kurulumu
+  olmadığı için kararla düştü. Özgün metin, iki adım: (a) bu makinede Sesler
   sayfasından `saygi_1dk_istiklal` için paket sesini geri yükle; (b) kalıcı
   çözüm olarak 0.3–0.5'te MEB'den indirilen eski dosyayı yükseltme
   allowlist'ine ekle (bilinen SHA-256 karmasıyla) **veya** preflight'a "uzun
@@ -1091,6 +1095,9 @@ birleştirildi; 0.9.2 sürümüyle yayımlandı.
 ---
 
 ## 5. Öncelik özeti
+
+> Bu özet 0.6.2 değerlendirmesi sırasında yazıldı ve tarihsel kayıttır; Faz 0
+> tamamlandı. Güncel durum her fazın kendi başlığındadır.
 
 **Hemen (bu hafta):** Faz 0'ın tamamı — bugünkü kullanıcıyı etkileyen veri
 kaybı ve sessiz arıza.

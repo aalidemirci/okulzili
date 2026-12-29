@@ -11,7 +11,7 @@ USB ses kartının kulaklık/line çıkışını amplifikatörün mikrofon giri�
 ## Ses düzeyini güvenli ayarlama
 
 1. Bilgisayar sesini yaklaşık `%50`, amplifikatör ana seviyesini en düşük konuma getirin.
-2. Uygulamada **Ders zilini şimdi çal** düğmesini kullanın.
+2. Uygulamada **Genel durum → Hızlı eylemler → Öğretmen zilini çal** düğmesini kullanın.
 3. Amplifikatör seviyesini, en uzak koridorda net duyulacak kadar yavaşça yükseltin.
 4. Seste çatlama varsa önce amplifikatör giriş kazancını düşürün; bilgisayar sesini sonuna kadar açmayın.
 5. Ders ve teneffüs zilini ayrı ayrı deneyin. Kayıt seviyeleri farklıysa ses dosyalarını normalleştirin.
