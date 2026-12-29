@@ -19,8 +19,8 @@ Bu belge kararlı sürüm kararı verilmeden önce her hedef sistemde doldurulur
 1. Ağ bağlantısını kapatın ve dağıtıma uygun çevrimdışı paketi kurun.
 2. İlk kurulum sihirbazını tamamlayın; her zil türünü ses testinde dinleyin.
 3. Bilgisayarı yeniden başlatın ve uygulamanın kullanıcı oturumunda otomatik açıldığını doğrulayın.
-4. Windows'ta yönetici PowerShell ile `tools\verify-windows-install.ps1` çalıştırın.
-5. Linux'ta grafik kullanıcı oturumunda `tools/verify-linux-install.sh` çalıştırın.
+4. Windows'ta yönetici PowerShell ile kurulum klasöründeki `Araclar\verify-windows-install.ps1` betiğini çalıştırın (kaynak depoda `tools\` altındadır).
+5. Linux'ta grafik kullanıcı oturumunda `/usr/share/okul-zili/tools/verify-linux-install.sh` betiğini çalıştırın (kaynak depoda `tools/` altındadır).
 6. Linux'ta PipeWire ve PulseAudio testleri ayrı temiz kurulumlarda tekrarlanmalıdır.
 
 Sonuç/notlar:
@@ -52,7 +52,7 @@ Sonuç/notlar:
 
 - Tatilin ilk ve son gününde normal zil çalmadı.
 - Tören, sınav, kısaltılmış gün, telafi günü ve ikili oturum örnekleri önizlendi.
-- v1 yapılandırmasıyla yükseltme yapıldı; program ve sesler korundu.
+- Bir önceki sürümün ayarlarıyla yükseltme yapıldı; program ve sesler korundu.
 - Uygulama kaldırıldı; Görev Zamanlayıcı/systemd girdisinin sonucu denetlendi.
 - Yeniden kurulumda paylaşım yedeği başarıyla geri alındı.
 
@@ -147,18 +147,18 @@ Sonuç/notlar:
 
 ## Beş günlük pilot kapısı
 
-Pilot boyunca uygulama günlüğünü ve dönen `.1`–`.5` dosyalarını saklayın. Beşinci öğretim günü sonunda uygulamada **Olay günlüğü → Pilot günlüğünü denetle** düğmesini kullanın ve tüm günlük parçalarını seçin.
+Pilot boyunca uygulama günlüğünü ve dönen `.1`–`.5` dosyalarını saklayın. Beşinci öğretim günü sonunda uygulamada **Olay günlüğü → Pilot denetimi** düğmesini kullanın ve tüm günlük parçalarını seçin.
 
-Kaynak kurulumunu denetleyen teknik personel aynı işlemi komut satırından da çalıştırabilir:
+Kaynak depoyla çalışan teknik personel aynı işlemi komut satırından da çalıştırabilir (bu betik Windows kurulumunda bulunmaz; orada uygulamadaki düğmeyi kullanın):
 
 ```powershell
 python tools\analyze_pilot_log.py gunlukler\okul-zili.jsonl* --en-az-gun 5
 ```
 
-Linux kaynak/paket aracı:
+Linux (`.deb` kurulumunda betik `/usr/share/okul-zili/tools/` altındadır):
 
 ```bash
-python3 tools/analyze_pilot_log.py gunlukler/okul-zili.jsonl* --en-az-gun 5
+python3 /usr/share/okul-zili/tools/analyze_pilot_log.py gunlukler/okul-zili.jsonl* --en-az-gun 5
 ```
 
 Çıkış kodu `0`, en az beş gün ve sıfır çift/sessiz başarısız olay göstermelidir. Yedek bip kullanımı sessiz hata değildir ancak nedeni bulunmadan kararlı sürüm onayı verilmemelidir.

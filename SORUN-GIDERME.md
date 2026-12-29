@@ -97,7 +97,7 @@ Bu kritik uyarı, panelin okul ağındaki adresinde dinlemeye başlayamadığın
 
 Panelden zil çalma dört durumda bilinçli olarak kapalıdır; sayfa nedeni düğmelerin üstünde yazar:
 
-- **"Bugün zil çalma" açık:** sessize almayı panelden siz açtıysanız **Bugün zil çalma: KALDIR**a basın. Zil bilgisayarından açıldıysa panelden kaldırılamaz (düğme soluktur; "zil bilgisayarından açıldı; panelden kaldırılamaz" iletisi çıkar): zil bilgisayarından kaldırılır. Uygulama yeniden başlatıldıysa sessize alma her durumda zil bilgisayarına ait sayılır.
+- **"Bugün zil çalma" açık:** sessize almayı panelden siz açtıysanız **Sessize almayı kaldır** düğmesine basın. Zil bilgisayarından açıldıysa panelden kaldırılamaz (düğme soluktur; "zil bilgisayarından açıldı; panelden kaldırılamaz" iletisi çıkar): zil bilgisayarından kaldırılır. Uygulama yeniden başlatıldıysa sessize alma her durumda zil bilgisayarına ait sayılır.
 - **Planlı sınav sürüyor:** sınavın "süre bitti" anonsuna kadar panelden zil çalınamaz; anons ertelendiyse ertelenen saate kadar.
 - **Tören, tatbikat ya da planlı anons çalıyor:** yayın bitince düğmeler açılır.
 - **Okul saati dışı:** panel, bugünün ilk zilinden 60 dakika önce açılır ve son zilinden 60 dakika sonra kapanır; zil programı olmayan günde (hafta sonu, tatil) gün boyu kapalıdır.

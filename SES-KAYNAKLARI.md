@@ -84,7 +84,7 @@ kodunun PolyForm Noncommercial lisansı üçüncü taraf kayıtları kapsamaz;
 kayıtlar kendi kaynaklarının koşullarına tabidir.
 
 Kullanıcı her ses yuvasına kendi WAV, MP3, FLAC veya OGG dosyasını
-atayabilir; **paket sesini geri yükle** işlemi paketteki kaydı yeniden
+atayabilir; **Varsayılana döndür** düğmesi paketteki kaydı yeniden
 kurar. Mevcut kurulumdaki kullanıcı sesleri güncellemede korunur.
 
 ## Sınav anonsları
@@ -144,7 +144,7 @@ alınmış ses kayıtları değildir:
 10 Kasım senaryosu saat 09.05 için iki dakikalık sireni tamamlar, ardından
 sözsüz/bando İstiklâl Marşı kaydını çalar. Diğer saygı duruşlarında süre bir
 dakikadır. Gerçek tören öncesinde ses çıkışı, amplifikatör seviyesi ve
-dosyalar **Ön kontrol** ile doğrulanmalıdır.
+dosyalar **Sistem kontrolü** sayfasıyla doğrulanmalıdır.
 
 Tatbikat sesleri normal ders zillerinden belirgin biçimde farklıdır. Alarm
 düğmeleri onay ister; okulun yazılı afet/acil durum planı devreye alınmadan

@@ -1,6 +1,6 @@
 # Bağımlılıklar ve Lisanslar
 
-Okul Zili'nin zamanlama, ses çalma ve yönetim işlevleri ağ bağlantısı kurmaz. Yalnızca yönetici “MEB kaydını indir” komutunu açıkça onaylarsa seçilen dosya resmî MEB sunucusundan alınır. Windows uygulaması gerekli Python çalışma zamanını ve kütüphaneleri paket içinde taşır. Linux paketi mümkün olduğunca işletim sistemi paketlerini kullanır.
+Okul Zili çevrimdışı çalışır; zamanlama ve ses çalma işlevleri ağ bağlantısı kurmaz. Varsayılan olarak açık tek ağ kullanımı, haftada en çok bir kez `okulapp.org`'dan yalnız en son sürüm numarasını okuyan sürüm denetimidir (**Yönetim → Okul ve cihaz ayarları**'ndan kapatılabilir). Saat karşılaştırması ve yerel panel isteğe bağlıdır, varsayılan kapalıdır. Ayrıntılı beyan MIMARI.md “Ağ kullanımı” bölümündedir. Windows uygulaması gerekli Python çalışma zamanını ve kütüphaneleri paket içinde taşır. Linux paketi mümkün olduğunca işletim sistemi paketlerini kullanır.
 
 ## Uygulama bağımlılıkları
 
